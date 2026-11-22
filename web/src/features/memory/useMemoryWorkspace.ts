@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { createApiClient } from '../../lib/api'
-import type { WikiDetail, WikiEditState, WikiLintReport, WikiPageList, WikiStatus } from './types'
+import type { WikiDetail, WikiEditState, WikiLintReport, WikiPageList, WikiRemovedPage, WikiStatus, WikiStoreVersion } from './types'
 
-type MemoryApi = Pick<ReturnType<typeof createApiClient>, 'listWikiPages' | 'getWikiPage' | 'getWikiStatus' | 'editWikiPage' | 'deleteWikiPage' | 'lintWiki' | 'repairWikiPage'>
+type MemoryApi = Pick<ReturnType<typeof createApiClient>, 'listWikiPages' | 'getWikiPage' | 'getWikiStatus' | 'editWikiPage' | 'deleteWikiPage' | 'lintWiki' | 'repairWikiPage'
+  | 'restoreWikiVersion' | 'listRemovedWikiPages' | 'listWikiStoreVersions' | 'createWikiStoreVersion' | 'restoreWikiStoreVersion'>
 const emptyList: WikiPageList = { items: [], total: 0, offset: 0, limit: 20 }
 
 /** 记忆 ViewModel：管理草稿、分页、冲突和轮询，组件不直接访问网络。 */
@@ -20,6 +21,10 @@ export function useMemoryWorkspace(api: MemoryApi, visible: boolean, activityKey
   const [loading, setLoading] = useState(false)
   const [mutating, setMutating] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [versionsOpen, setVersionsOpen] = useState(false)
+  const [storeVersions, setStoreVersions] = useState<WikiStoreVersion[] | null>(null)
+  const [removed, setRemoved] = useState<WikiRemovedPage[] | null>(null)
+  const [notice, setNotice] = useState('')
   const epoch = useRef(0)
   const selectedRef = useRef(selected)
   selectedRef.current = selected
@@ -76,6 +81,16 @@ export function useMemoryWorkspace(api: MemoryApi, visible: boolean, activityKey
     }
   }, [api, visible, query, offset, selected, refreshKey, activityKey])
 
+  /** 展开"版本与恢复"时读取整库版本和已删除页面。 */
+  useEffect(() => {
+    if (!visible || !versionsOpen) return
+    const controller = new AbortController()
+    Promise.all([api.listWikiStoreVersions(controller.signal), api.listRemovedWikiPages(controller.signal)]).then(([versions, gone]) => {
+      setStoreVersions(versions.items); setRemoved(gone.items)
+    }, failure => { if (failure?.name !== 'AbortError') setError(String(failure?.message ?? failure)) })
+    return () => controller.abort()
+  }, [api, visible, versionsOpen, refreshKey])
+
   /** 切换页面保留各自的编辑草稿，旧详情不能覆盖新的选择。 */
   function selectPage(name: string) {
     if (selectedRef.current === name) return
@@ -114,6 +129,7 @@ export function useMemoryWorkspace(api: MemoryApi, visible: boolean, activityKey
     epoch.current++
     setMutating(true)
     setError('')
+    setNotice('')
     setConflict(false)
     try { await action() }
     catch (failure) {
@@ -160,6 +176,35 @@ export function useMemoryWorkspace(api: MemoryApi, visible: boolean, activityKey
   /** 用户明确发起检查，后台轮询不会重复执行。 */
   function lint() { return mutate(async () => setReport(await api.lintWiki())) }
 
+  /** 展开或收起整库版本与已删除页面。 */
+  function toggleVersions() { setVersionsOpen(value => !value) }
+  /** 把当前整个记忆库保存成一个版本。 */
+  function createStoreVersion(reason = '') {
+    return mutate(async () => {
+      const saved = await api.createWikiStoreVersion(reason)
+      setNotice(`已保存整库版本，共 ${saved.page_count} 个页面。`)
+    })
+  }
+  /** 整库退回；服务端会先自动保存当前库，所以退回本身也能撤销。 */
+  function restoreStoreVersion(id: string) {
+    return mutate(async () => {
+      const result = await api.restoreWikiStoreVersion(id)
+      setNotice(`已退回：恢复 ${result.restored.length} 个页面，移除 ${result.removed.length} 个。退回前的记忆库已自动保存，可以再退回去。`)
+    })
+  }
+  /** 恢复已删除的页面，并打开它。 */
+  function restoreRemoved(item: WikiRemovedPage) {
+    return mutate(async () => {
+      const page = await api.restoreWikiVersion(item.name, item.revision, null)
+      epoch.current++
+      selectedRef.current = item.name
+      setSelected(item.name)
+      setDetail(page)
+      setNotice(`已恢复“${item.name}”。`)
+    }, selectedRef.current)
+  }
+
   return { query, search, offset, setOffset, pages, selected, selectPage, detail, status, draft: drafts[selected],
-    startEdit, updateDraft, cancelEdit, save, remove, repair, lint, report, error, conflict, loading, mutating, refresh }
+    startEdit, updateDraft, cancelEdit, save, remove, repair, lint, report, error, conflict, loading, mutating, refresh,
+    versionsOpen, toggleVersions, storeVersions, removed, createStoreVersion, restoreStoreVersion, restoreRemoved, notice }
 }

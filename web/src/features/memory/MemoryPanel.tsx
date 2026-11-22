@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, Link2, Pencil, RefreshCw, RotateCcw, ScanLine, Search, Trash2 } from 'lucide-react'
+import { ArchiveRestore, ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, Link2, Pencil, RefreshCw, RotateCcw, Save, ScanLine, Search, Trash2 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useMemoryWorkspace } from './useMemoryWorkspace'
@@ -7,6 +7,8 @@ import type { createApiClient } from '../../lib/api'
 import './memory.css'
 
 const labels: Record<string, string> = { legacy: '来源未追溯', ready: '可用', pending: '等待整理', processing: '整理中', failed: '整理失败', inactive: '来源已撤销', completed: '已完成', idle: '暂无待提取正文' }
+/** 已删除页面是被谁删的。 */
+const removerLabels: Record<string, string> = { user: '你', agent: 'Agent', restore: '整库退回', dream: '记忆整理', system: '系统' }
 /** 统一展示来源时间和页面更新时间。 */
 const timeText = (value?: number | string) => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString('zh-CN') : '暂无'
 
@@ -41,6 +43,7 @@ export function MemoryPanel({ model, onOpenSession }: {
   model: ReturnType<typeof useMemoryWorkspace>; onOpenSession: (id: string) => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState('')
+  const [confirmStore, setConfirmStore] = useState('')
   const [activePane, setActivePane] = useState<'list' | 'detail'>('list')
   const listRef = useRef<HTMLElement>(null)
   const backRef = useRef<HTMLButtonElement>(null)
@@ -72,10 +75,33 @@ export function MemoryPanel({ model, onOpenSession }: {
       <div className="memory-actions">
         <button onClick={model.refresh} disabled={model.mutating}><RefreshCw size={15} aria-hidden="true" />刷新</button>
         <button onClick={() => void model.lint()} disabled={model.mutating}><ScanLine size={15} aria-hidden="true" />检查记忆</button>
+        <button onClick={model.toggleVersions} aria-expanded={!!model.versionsOpen}><ArchiveRestore size={15} aria-hidden="true" />版本与恢复</button>
       </div>
     </header>
     <div className="memory-auxiliary">
       {model.error && <div className="memory-notice memory-error" role="alert"><span>{model.error}</span><button onClick={model.refresh}>重新载入</button></div>}
+      {model.notice && <div className="memory-notice memory-success" role="status">{model.notice}</div>}
+      {model.versionsOpen && <section className="memory-versions" aria-label="版本与恢复">
+        <div className="memory-versions-heading"><h2>整库版本</h2>
+          <div className="memory-actions"><button disabled={model.mutating} onClick={() => void model.createStoreVersion()}><Save size={14} aria-hidden="true" />保存当前版本</button></div>
+        </div>
+        <p className="memory-muted">把整个记忆库存成一份，之后可以整体退回。记忆整理切换前也会自动保存。</p>
+        {model.storeVersions === null ? <p className="memory-muted">正在读取…</p> : !model.storeVersions.length ? <p className="memory-muted">还没有整库版本。</p>
+          : <div className="memory-version-list">{model.storeVersions.map(version => <div className="memory-version" key={version.id}>
+            <div className="memory-version-line"><strong>{timeText(version.created_at)}</strong><span>{version.reason || '手动保存'} · {version.page_count} 个页面</span></div>
+            {!!version.redacted.length && <p className="memory-muted">有 {version.redacted.length} 个页面因来源聊天被删改，已从这份版本里移除。</p>}
+            {confirmStore === version.id ? <div className="memory-notice memory-delete-confirm" role="alert">
+              <p>整个记忆库会退回到这个时间的状态。退回前会自动保存当前记忆库，之后还能再退回来。</p>
+              <div className="memory-actions"><button className="memory-danger-button" disabled={model.mutating} onClick={() => { setConfirmStore(''); void model.restoreStoreVersion(version.id) }}>确认退回</button><button onClick={() => setConfirmStore('')}>取消</button></div>
+            </div> : <div className="memory-actions"><button disabled={model.mutating} onClick={() => setConfirmStore(version.id)}><RotateCcw size={14} aria-hidden="true" />退回到此版本</button></div>}
+          </div>)}</div>}
+        <div className="memory-versions-heading"><h2>已删除的记忆</h2></div>
+        {model.removed === null ? <p className="memory-muted">正在读取…</p> : !model.removed.length ? <p className="memory-muted">没有可以恢复的已删除记忆。</p>
+          : <div className="memory-version-list">{model.removed.map(item => <div className="memory-version" key={item.name}>
+            <div className="memory-version-line"><strong>{item.name}</strong><span>{timeText(item.removed_at)} 由{removerLabels[item.removed_by] || item.removed_by}删除{item.description ? ` · ${item.description}` : ''}</span></div>
+            <div className="memory-actions"><button disabled={model.mutating} onClick={() => void model.restoreRemoved(item)}><RotateCcw size={14} aria-hidden="true" />恢复</button></div>
+          </div>)}</div>}
+      </section>}
       {model.status && <details className="memory-tasks memory-disclosure">
         <summary><span className="memory-sync-label" role="status">{model.status.pending ? <Clock3 size={15} aria-hidden="true" /> : <CheckCircle2 size={15} aria-hidden="true" />}
           {model.status.pending ? `${model.status.pending} 项待处理` : '暂无待处理任务'}<span>任务与提取记录</span></span><ChevronDown size={15} aria-hidden="true" /></summary>

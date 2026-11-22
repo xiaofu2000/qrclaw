@@ -103,3 +103,26 @@ test('列表详情切换聚焦不会滚动祖先，当前条目被筛除时返�
   view.render().withClass('memory-back').props.onClick()
   assert.deepEqual(focused, [['返回', true], ['当前条目', true], ['返回', true], ['搜索', true]])
 })
+
+test('整库退回先确认，已删除的记忆可直接恢复', () => {
+  const { textOf } = require('./helpers/load.cjs')
+  const view = panel(), restored = [], recovered = []
+  Object.assign(view.model, {
+    versionsOpen: true,
+    storeVersions: [{ id: 'sv_1', created_at: '2026-11-22T10:00:00', actor: 'user', reason: '整理前', page_count: 3, pages: [], redacted: ['旧页'] }],
+    removed: [{ name: '被删页面', removed_at: '2026-11-22T11:00:00', removed_by: 'user', revision: 4, description: '摘要' }],
+    restoreStoreVersion(id) { restored.push(id) }, restoreRemoved(item) { recovered.push(item.name) }, createStoreVersion() {},
+  })
+  view.render()
+  const panelNode = view.withClass('memory-versions')
+  assert.match(textOf(panelNode), /整理前 · 3 个页面/)
+  assert.match(textOf(panelNode), /有 1 个页面因来源聊天被删改/)
+  assert.match(textOf(panelNode), /由你删除/)
+  view.find(node => node.type === 'button' && textOf(node).includes('退回到此版本')).props.onClick()
+  view.render()
+  assert.deepEqual(restored, [], '点退回只显示确认')
+  view.find(node => node.type === 'button' && textOf(node).includes('确认退回')).props.onClick()
+  assert.deepEqual(restored, ['sv_1'])
+  view.render().find(node => node.type === 'button' && textOf(node) === '恢复').props.onClick()
+  assert.deepEqual(recovered, ['被删页面'])
+})

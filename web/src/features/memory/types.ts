@@ -28,3 +28,8 @@ export type WikiLintReport = {
 export type WikiDraft = Pick<WikiDetail, 'content' | 'description' | 'tags' | 'related' | 'revision'>
 /** 保留输入中的分隔符，避免用户输入逗号时被即时格式化吞掉。 */
 export type WikiEditState = WikiDraft & { tagsText: string; relatedText: string }
+/** 已不在记忆库、但还能从历史恢复的页面。 */
+export type WikiRemovedPage = { name: string; removed_at: string; removed_by: string; revision: number; description: string }
+/** 整库版本；redacted 是因聊天来源撤销而从快照里删掉的页面。 */
+export type WikiStoreVersion = { id: string; created_at: string; actor: string; reason: string; page_count: number; pages: string[]; redacted: string[] }
+export type WikiStoreRestoreResult = { restored: string[]; removed: string[]; backup: WikiStoreVersion; requeued: string[] }

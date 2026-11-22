@@ -104,6 +104,7 @@ class ExtractionRunner:
         persist_page = save_page or self.wiki_memory.save_page
         # 主动记忆传入请求开始时间：只有晚于删除时间的明确请求才能重建被删除的页面。
         started_at = time.time() if started_at is None else started_at
+        actor = "explicit" if explicit else "extraction"
 
         grouped = {}
         for proposed in extraction.pages:
@@ -192,6 +193,7 @@ class ExtractionRunner:
                         related=related,
                         expected_page=existing,
                         source_ids=source_ids, batch_id=receipt, explicit=explicit, started_at=started_at,
+                        actor=actor,
                     )
                     action = "更新"
                 else:
@@ -204,6 +206,7 @@ class ExtractionRunner:
                         tags=page.tags,
                         related=page.related,
                         source_ids=source_ids, batch_id=receipt, explicit=explicit, expected_missing=True, started_at=started_at,
+                        actor=actor,
                     )
                     action = "新建"
 

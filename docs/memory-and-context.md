@@ -86,7 +86,9 @@ memory/
 ├── log.md                   # 操作日志
 ├── SCHEMA.md                # 页面规范
 ├── .wiki-state.json         # 来源追溯：页面版本、已删除页面、来源消息
-└── .extractions/<会话>.json # 每个会话的待提取进度
+├── .extractions/<会话>.json # 每个会话的待提取进度
+├── .history/<页面名哈希>/    # 每页的历史版本：index.json 记录版本列表，r<版本号>.md 是当时的完整页面
+└── .store-versions/<ID>/    # 整库版本：pages/ 是当时的全部页面，meta.json 记录说明和历史基线
 ```
 
 入口是 `WikiMemory`（`memory/wiki/wiki_memory.py`），同一目录单例。主要方法：`save_page` / `get_page` / `delete_page` / `list_pages` / `search_pages` / `select_relevant_pages` / `load_index`。
@@ -124,6 +126,18 @@ memory/
 3. **计划模式自动召回**：Router 判定为 `plan` 时，`WikiQueryNode` 以计划目标为查询调用 `select_relevant_pages()`：计划目标里直接出现的页面名优先；否则把全部可检索页面的「名称：描述」目录交给 LLM，取相关度 ≥ 0.6 的前 3 页；LLM 没选出页面时退回关键词搜索。选中页面的正文直接注入 system prompt。`direct` 模式不做这一步，保证简单任务够快。
 
 来源失效或正在整理的页面不会暴露给 Agent（`WikiMemory.retrievable()`）。
+
+### 4. 版本与恢复
+
+参照 Claude Managed Agents 记忆库的版本做法：
+
+- **每次修改都留版本**（`memory/wiki/history.py`）：`save_page` / `delete_page` 每写一次就记一条，含版本号、操作（新建 / 修改 / 状态变化 / 删除 / 恢复）、**改动者**和时间。改动者：`extraction` 后台提取、`explicit` 主动记忆、`repair` 来源整理、`user` 你的编辑、`agent` Agent 删除工具、`restore` 版本恢复、`dream` 记忆整理（预留）、`system` 系统状态变化、`unknown` 启用版本记录前的内容。版本还记下引用了哪些会话。
+- **删除页面后历史仍在**，可以从"已删除的记忆"里恢复。
+- **保留策略**：30 天内的版本全部保留，更早的每页至少保留最近 20 个，当前版本始终保留（`config.yaml` 的 `memory.history_days` / `history_keep`）。
+- **单页回滚**：`provenance.restore_version()` 把旧版本内容按"用户确认的整页修改"写回，生成一条 `manual` 来源；带上当前版本号，期间被改过就返回冲突。
+- **整库版本**（`memory/wiki/store_versions.py`）：手动保存或退回前自动保存。整库退回会先自动保存当前库，所以退回本身也能撤销；多出来的页面只移除、不写删除标记；版本号一律递增，正在进行的提取或修复会因版本不符自动重试；带回的页面若只是手动来源因删页被作废，就重新登记确认，若聊天来源已撤销，则交给来源修复。保留 30 天且至少 5 份（`memory.store_versions_days` / `store_versions_keep`）。
+- **删掉的聊天彻底消失**：聊天消息被删改、来源撤销时，历史版本里引用它的正文会被抹除（只留改动记录），整库版本里引用它的页面会被移除。
+- **接口**：`GET /v1/wiki/pages/{name}/history`、`GET .../history/{revision}`、`POST /v1/wiki/pages/{name}/restore`、`GET /v1/wiki/removed`、`GET|POST /v1/wiki/store-versions`、`POST /v1/wiki/store-versions/{id}/restore`。界面只在记忆库顶部的"版本与恢复"里展示整库版本和已删除页面；单页历史只在后台记录，需要时通过接口查看和回滚。
 
 ---
 
@@ -164,6 +178,8 @@ memory/
 | `memory/wiki/extraction/` | 提取提示词、LLM 调用、合并整理 |
 | `memory/wiki/provenance.py` | 来源追溯与撤销 |
 | `memory/wiki/repair.py` | 来源失效后的后台修复 |
+| `memory/wiki/history.py` | 单页历史版本、改动者、抹除 |
+| `memory/wiki/store_versions.py` | 整库版本与整体退回 |
 | `graph/nodes/memory_extraction.py` | 自动提取的批处理、闲置计时、后台线程 |
 | `graph/nodes/wiki_query.py` | 计划模式下的 Wiki 召回 |
 | `tools/wiki_tools.py` | 暴露给 Agent 的 Wiki 工具 |

@@ -26,6 +26,7 @@ from typing import Optional
 from filelock import FileLock
 
 from qrclaw.logger import get_logger
+from qrclaw.memory.wiki.history import WikiHistory
 from qrclaw.memory.wiki.index import IndexManager, atomic_write
 from qrclaw.memory.wiki.page import WikiPage, wiki_links
 
@@ -79,6 +80,9 @@ class WikiMemory:
         logger.debug(f"WikiMemory 初始化: {self.memory_dir}")
         from qrclaw.memory.wiki.provenance import WikiProvenance
         self.provenance = WikiProvenance(self)
+        self.history = WikiHistory(self)
+        from qrclaw.memory.wiki.store_versions import WikiStoreVersions
+        self.store_versions = WikiStoreVersions(self)
         self._repair_worker = None
 
     # ── 核心 CRUD ─────────────────────────────────────────────────────────────
@@ -107,8 +111,14 @@ class WikiMemory:
         allow_invalid_sources: bool = False,
         explicit: bool = False,
         started_at: float | None = None,
+        actor: str = "system",
+        detail: str = "",
+        operation: str | None = None,
     ) -> WikiPage:
-        """保存页面；模型整理结果须基于未被其他任务修改的旧页面。"""
+        """保存页面；模型整理结果须基于未被其他任务修改的旧页面。
+
+        每次保存都会在版本历史里记一条，actor 记录是谁改的（见 history.ACTORS），detail 是补充说明。
+        """
         with self._lock:
             state = self.provenance.read()
             if name in state["deleted_pages"]:
@@ -134,6 +144,15 @@ class WikiMemory:
                     raise RuntimeError(f"页面「{name}」在整理期间发生变化，请重新读取后更新")
             revision = max(current.revision if current else 0, state["page_revisions"].get(name, 0)) + 1
             saved = self._save_page(name, content, description, tags, related, source_ids=source_ids, status=status, batch_id=batch_id, revision=revision)
+            if operation is None:
+                same_text = current is not None and all(getattr(current, field) == getattr(saved, field)
+                                                        for field in ("content", "description", "tags", "related"))
+                operation = "create" if current is None else "status" if same_text else "update"
+            try:
+                self.history.record(saved, operation=operation, actor=actor, detail=detail, state=state, previous=current)
+            except Exception:
+                # 页面已经保存成功；历史记录失败不能让调用方误以为写入失败而重试。
+                logger.exception("记录页面「%s」的版本历史失败", name)
             if name in state["deleted_pages"]:
                 state["deleted_pages"].pop(name)
                 self.provenance.write(state)
@@ -229,8 +248,8 @@ class WikiMemory:
             logger.error(f"读取页面失败: {name}, {e}")
             return None
 
-    def delete_page(self, name: str) -> bool:
-        """删除页面及其索引条目"""
+    def delete_page(self, name: str, *, actor: str = "user", detail: str = "") -> bool:
+        """删除页面及其索引条目；版本历史保留，之后仍可恢复。"""
         with self._lock:
             filepath = self._page_path(name)
             if not filepath.exists():
@@ -252,6 +271,11 @@ class WikiMemory:
                     source.pop("body", None)
                     source.pop("diff", None)
             self.provenance.write(state)
+            if page:
+                try:
+                    self.history.record_delete(page, actor=actor, detail=detail, state=state)
+                except Exception:
+                    logger.exception("记录页面「%s」的删除历史失败", name)
             filepath.unlink()
             self.index.remove(name)
             self.index.append_log("delete", name)

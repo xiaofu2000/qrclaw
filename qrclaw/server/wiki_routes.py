@@ -14,6 +14,17 @@ class EditWikiPageRequest(BaseModel):
     related: list[str] = Field(default_factory=list, max_length=100)
 
 
+class RestoreVersionRequest(BaseModel):
+    """恢复到历史版本；current_revision 是界面看到的当前版本，已删除页面传 null。"""
+    revision: int = Field(ge=0, strict=True)
+    current_revision: int | None = Field(default=None, ge=0, strict=True)
+
+
+class StoreVersionRequest(BaseModel):
+    """手动保存整库版本时可附一句说明。"""
+    reason: str = Field(default="", max_length=200)
+
+
 def build_wiki_router(workspace) -> APIRouter:
     """接口目录由启动工作空间确定，客户端只能传入受校验的页面名称。"""
     router = APIRouter(prefix="/v1/wiki")
@@ -78,6 +89,54 @@ def build_wiki_router(workspace) -> APIRouter:
         try:
             service.wiki.provenance.queue(name)
             return service.get_page(name)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/pages/{name}/history")
+    def page_history(name: str):
+        """页面的全部版本，新的在前；已删除的页面也能查。"""
+        return service.history(name)
+
+    @router.get("/pages/{name}/history/{revision}")
+    def page_version(name: str, revision: int):
+        """某个历史版本的正文；正文被抹除时只返回改动记录。"""
+        try:
+            return service.version(name, revision)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/pages/{name}/restore")
+    def restore_page(name: str, request: RestoreVersionRequest):
+        """恢复成历史版本，按你确认的整页修改保存。"""
+        service.wiki._page_path(name)
+        try:
+            page = service.wiki.provenance.restore_version(name, request.revision, request.current_revision)
+            return service.wiki.provenance.detail(page)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/removed")
+    def removed_pages():
+        """已不在记忆库、但还能从历史恢复的页面。"""
+        return {"items": service.wiki.history.removed_pages()}
+
+    @router.get("/store-versions")
+    def store_versions():
+        """整库版本，新的在前。"""
+        return {"items": service.wiki.store_versions.list()}
+
+    @router.post("/store-versions")
+    def create_store_version(request: StoreVersionRequest):
+        """把当前整个记忆库保存成一个版本。"""
+        return service.wiki.store_versions.create(actor="user", reason=request.reason.strip() or "手动保存")
+
+    @router.post("/store-versions/{version_id}/restore")
+    def restore_store_version(version_id: str):
+        """整库退回到这个版本；退回前会自动保存当前库。"""
+        try:
+            return service.wiki.store_versions.restore(version_id, actor="restore")
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

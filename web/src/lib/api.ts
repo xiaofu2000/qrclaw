@@ -1,5 +1,5 @@
 import type { SessionDetail, SessionEvent, SessionSummary } from './types'
-import type { WikiDetail, WikiDraft, WikiLintReport, WikiPageList, WikiStatus } from '../features/memory/types'
+import type { WikiDetail, WikiDraft, WikiLintReport, WikiPageList, WikiRemovedPage, WikiStatus, WikiStoreRestoreResult, WikiStoreVersion } from '../features/memory/types'
 
 const baseUrl = import.meta.env.VITE_QRCLAW_API_BASE_URL ?? (import.meta.env.DEV ? '/api' : '')
 
@@ -85,6 +85,20 @@ export function createApiClient() {
     /** 排队重新整理，断线不会重发。 */
     repairWikiPage(name: string) {
       return wikiRequest<WikiDetail>(`/pages/${encodeURIComponent(name)}/repair`, { method: 'POST' })
+    },
+    /** 从历史版本恢复页面；currentRevision 是界面看到的当前版本，已删除页面传 null。 */
+    restoreWikiVersion(name: string, revision: number, currentRevision: number | null) {
+      return wikiRequest<WikiDetail>(`/pages/${encodeURIComponent(name)}/restore`, jsonBody('POST', { revision, current_revision: currentRevision }))
+    },
+    /** 已不在记忆库、但还能恢复的页面。 */
+    listRemovedWikiPages(signal?: AbortSignal) { return wikiRequest<{ items: WikiRemovedPage[] }>('/removed', { signal }) },
+    /** 整库版本列表，新的在前。 */
+    listWikiStoreVersions(signal?: AbortSignal) { return wikiRequest<{ items: WikiStoreVersion[] }>('/store-versions', { signal }) },
+    /** 把当前整个记忆库保存成一个版本。 */
+    createWikiStoreVersion(reason: string) { return wikiRequest<WikiStoreVersion>('/store-versions', jsonBody('POST', { reason })) },
+    /** 整库退回；服务端会先自动保存当前库。 */
+    restoreWikiStoreVersion(id: string) {
+      return wikiRequest<WikiStoreRestoreResult>(`/store-versions/${encodeURIComponent(id)}/restore`, { method: 'POST' })
     },
     health() { return request<{ status: string }>('/health') },
     listSessions() { return request<SessionSummary[]>('/v1/sessions') },

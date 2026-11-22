@@ -174,3 +174,15 @@
   .memory-detail-empty { min-height: 250px; padding: 24px 0; }
   .memory-lint { padding: 0 16px; }
 }
+
+/* 成功提示、整库版本与已删除页面 */
+.memory-success { color: var(--ink); background: var(--surface-soft); }
+.memory-versions { display: grid; gap: 8px; margin: 0 24px 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); font-size: 13px; }
+.memory-versions-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.memory-versions-heading h2 { margin: 0; font-size: 13px; font-weight: 650; }
+.memory-versions > p, .memory-version > p { margin: 0; font-size: 12px; }
+.memory-version-list { display: grid; gap: 8px; }
+.memory-version { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
+.memory-version-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; line-height: 1.6; }
+.memory-version-line > span { color: var(--muted); font-size: 12px; }
+.memory-version .memory-notice { margin: 0; }

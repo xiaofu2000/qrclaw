@@ -57,6 +57,22 @@ class WikiService:
                 raise FileNotFoundError("记忆页面不存在")
             return self.wiki.provenance.detail(page)
 
+    def history(self, name: str) -> dict:
+        """页面版本列表；不返回正文，查看某个版本时再单独读取。"""
+        with self.wiki._lock:
+            items = self.wiki.history.list(name)
+            return {"name": name, "exists": self.wiki.page_exists(name) and name not in self.wiki.provenance.read()["deleted_pages"],
+                    "items": items}
+
+    def version(self, name: str, revision: int) -> dict:
+        """某个版本的完整页面；正文被抹除时 content 为 null。"""
+        with self.wiki._lock:
+            entry, page = self.wiki.history.get(name, revision)
+        result = dict(entry, name=name, content=None, tags=[], related=[])
+        if page is not None:
+            result.update(content=page.content, description=page.description, tags=page.tags, related=page.related)
+        return result
+
     def status(self) -> dict:
         """汇总工作空间整理队列和会话提取进度，不返回待处理正文。"""
         with self.wiki._lock:

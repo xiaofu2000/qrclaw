@@ -61,6 +61,10 @@ DEFAULT_CONFIG = {
         "min_turns": 3,
         "idle_seconds": 120,
         "cooldown_seconds": 300,
+        "history_days": 30,
+        "history_keep": 20,
+        "store_versions_days": 30,
+        "store_versions_keep": 5,
     },
     "mcp": {
         "servers": [],

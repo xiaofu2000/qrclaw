@@ -97,6 +97,12 @@ class MemorySettings(_Section):
     # 闲置多久后提取，以及两次提取的最短间隔（秒）。
     idle_seconds: float = Field(default=120, ge=0, allow_inf_nan=False)
     cooldown_seconds: float = Field(default=300, ge=0, allow_inf_nan=False)
+    # 页面历史版本：保留天数，以及每页至少保留的最近版本数（当前版本始终保留）。
+    history_days: int = Field(default=30, gt=0)
+    history_keep: int = Field(default=20, gt=0)
+    # 整库版本：保留天数，以及至少保留的最近份数。
+    store_versions_days: int = Field(default=30, gt=0)
+    store_versions_keep: int = Field(default=5, gt=0)
 
 
 class MCPSettings(_Section):

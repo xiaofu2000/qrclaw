@@ -164,7 +164,7 @@ def lint_wiki(semantic: bool = False) -> str:
 def delete_wiki_page(name: str) -> str:
     """删除正文和索引，保留最小撤销标记。"""
     try:
-        return f"已删除 Wiki 页面「{name}」。" if _get_wiki_memory().delete_page(name) else f"页面「{name}」不存在。"
+        return f"已删除 Wiki 页面「{name}」。" if _get_wiki_memory().delete_page(name, actor="agent", detail="Agent 调用删除工具") else f"页面「{name}」不存在。"
     except Exception as exc:
         logger.error("删除记忆失败：%s", exc)
         return f"错误：删除记忆失败 — {exc}"

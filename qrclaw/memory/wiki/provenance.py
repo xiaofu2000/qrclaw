@@ -120,7 +120,11 @@ class WikiProvenance:
             for page in self.memory.list_pages(include_unavailable=True):
                 if invalid.intersection(page.source_ids):
                     self.memory.save_page(page.name, page.content, page.description, page.tags, page.related,
-                                          source_ids=page.source_ids, status="pending", allow_invalid_sources=True)
+                                          source_ids=page.source_ids, status="pending", allow_invalid_sources=True,
+                                          actor="system", detail="聊天来源已编辑或删除，等待整理")
+            # 删掉的聊天必须彻底消失：历史版本和整库版本里引用它的正文一并抹除，只留改动记录。
+            self.memory.history.redact_sources(invalid)
+            self.memory.store_versions.redact_sources(invalid)
         self.memory.invalidate_cache()
         self.memory.repair_worker.resume()
 
@@ -142,7 +146,8 @@ class WikiProvenance:
             state["last_activity"] = time.time()
             self.write(state)
             self.memory.save_page(name, page.content, page.description, page.tags, page.related,
-                                  source_ids=page.source_ids, status="pending", allow_invalid_sources=True)
+                                  source_ids=page.source_ids, status="pending", allow_invalid_sources=True,
+                                  actor="system", detail="用户请求重新整理")
         self.memory.invalidate_cache()
         self.memory.repair_worker.resume()
 
@@ -161,7 +166,8 @@ class WikiProvenance:
                                                     "tags": page.tags, "related": page.related}
                     self.write(state)
 
-    def manual_edit(self, name: str, revision: int, content: str, description: str, tags: list[str], related: list[str]):
+    def manual_edit(self, name: str, revision: int, content: str, description: str, tags: list[str], related: list[str],
+                    *, actor: str = "user", detail: str = "", operation: str | None = None):
         """用户整页确认取代旧事实来源；后续撤销聊天不会撤销独立的用户确认。"""
         if not content.strip():
             raise ValueError("记忆正文不能为空")
@@ -171,28 +177,64 @@ class WikiProvenance:
                 raise FileNotFoundError("记忆页面不存在")
             if page.revision != revision:
                 raise RuntimeError("记忆已被其他任务修改，请重新载入；你的草稿已保留")
-            state = self.read()
-            source_id = uuid.uuid4().hex
-            state["source_order"] = state.get("source_order", 0) + 1
-            before = f"摘要：{page.description}\n标签：{', '.join(page.tags)}\n关联：{', '.join(page.related)}\n\n{page.content}"
-            after = f"摘要：{description}\n标签：{', '.join(tags)}\n关联：{', '.join(related)}\n\n{content}"
-            state["sources"][source_id] = {"id": source_id, "session_id": None, "message_id": None,
-                "version": hashlib.sha256(content.encode()).hexdigest(), "role": "user", "kind": "manual",
-                "page_name": name, "state": "valid", "captured_at": time.time(), "before_hash": hashlib.sha256(page.content.encode()).hexdigest(),
-                "order": state["source_order"],
-                "diff": "\n".join(unified_diff(before.splitlines(), after.splitlines(), fromfile="修改前", tofile="用户确认", lineterm="")),
-                "body": "用户确认完整替换此页；未出现在以下正文的旧事实已撤销，禁止从旧来源补回。\n" + content,
-                "description": description, "tags": tags, "related": related}
-            self.write(state)
+            return self._confirm(name, page, content, description, tags, related, actor=actor, detail=detail, operation=operation)
+
+    def restore_version(self, name: str, revision: int, current_revision: int | None):
+        """把页面恢复成历史上的某个版本，按用户确认的整页修改处理；也能恢复已删除的页面。"""
+        with self.memory._lock:
+            entry, old = self.memory.history.get(name, revision)
+            if old is None:
+                raise FileNotFoundError("这个版本的正文已被抹除，无法恢复" if entry.get("redacted") else "这个版本没有可恢复的正文")
+            page = self.memory.get_page(name)
+            if page is None and current_revision is not None:
+                raise RuntimeError("记忆已被删除，请重新载入")
+            if page is not None and page.revision != current_revision:
+                raise RuntimeError("记忆已被其他任务修改，请重新载入后再恢复")
+            if page is not None and page.revision == revision:
+                raise ValueError("已经是这个版本")
+            return self._confirm(name, page, old.content, old.description, old.tags, old.related,
+                                 actor="restore", detail=f"恢复到版本 {revision}", operation="restore")
+
+    def _confirm(self, name: str, page, content: str, description: str, tags: list[str], related: list[str],
+                 *, actor: str, detail: str, operation: str | None):
+        """调用方持锁。生成一条 manual 来源并整页保存；page 为 None 时重建已删除的页面。"""
+        state = self.read()
+        source_id = self.add_manual_source(state, name, page, content, description, tags, related)
+        self.write(state)
+        if page is not None:
             saved = self.memory.save_page(name, content, description, tags, related, expected_page=page,
-                                          source_ids=[source_id], status="ready")
-            # 页面保存成功后才撤销旧维护任务；失败仍可用原基线继续整理。
-            state["baselines"].pop(name, None)
-            state["repairs"].pop(name, None)
-            self.write(state)
-            self.memory.index.append_log("用户编辑", name, f"版本 {page.revision} → {saved.revision}；来源 {source_id}")
+                                          source_ids=[source_id], status="ready", actor=actor, detail=detail, operation=operation)
+        else:
+            # 用户明确恢复：开始时间晚于删除时间，允许越过删除标记。
+            saved = self.memory.save_page(name, content, description, tags, related, expected_missing=True,
+                                          source_ids=[source_id], status="ready", explicit=True, started_at=time.time() + 1e-6,
+                                          actor=actor, detail=detail, operation=operation)
+        # 页面保存成功后才撤销旧维护任务；失败仍可用原基线继续整理。
+        state = self.read()
+        state["baselines"].pop(name, None)
+        state["repairs"].pop(name, None)
+        self.write(state)
+        label = "用户编辑" if actor == "user" else "版本恢复"
+        self.memory.index.append_log(label, name, f"版本 {page.revision if page else '已删除'} → {saved.revision}；来源 {source_id}")
         self.memory.invalidate_cache()
         return saved
+
+    @staticmethod
+    def add_manual_source(state: dict, name: str, page, content: str, description: str, tags: list[str], related: list[str]) -> str:
+        """在 state 里登记一条"用户确认整页内容"的来源并返回 ID；调用方持锁并负责写回 state。"""
+        source_id = uuid.uuid4().hex
+        state["source_order"] = state.get("source_order", 0) + 1
+        old_description, old_tags, old_related, old_content = (page.description, page.tags, page.related, page.content) if page else ("", [], [], "")
+        before = f"摘要：{old_description}\n标签：{', '.join(old_tags)}\n关联：{', '.join(old_related)}\n\n{old_content}"
+        after = f"摘要：{description}\n标签：{', '.join(tags)}\n关联：{', '.join(related)}\n\n{content}"
+        state["sources"][source_id] = {"id": source_id, "session_id": None, "message_id": None,
+            "version": hashlib.sha256(content.encode()).hexdigest(), "role": "user", "kind": "manual",
+            "page_name": name, "state": "valid", "captured_at": time.time(), "before_hash": hashlib.sha256(old_content.encode()).hexdigest(),
+            "order": state["source_order"],
+            "diff": "\n".join(unified_diff(before.splitlines(), after.splitlines(), fromfile="修改前", tofile="用户确认", lineterm="")),
+            "body": "用户确认完整替换此页；未出现在以下正文的旧事实已撤销，禁止从旧来源补回。\n" + content,
+            "description": description, "tags": tags, "related": related}
+        return source_id
 
     def detail(self, page) -> dict:
         """Web 可查看待整理页面和来源；撤销来源只返回标记，不返回已删除的正文。"""
