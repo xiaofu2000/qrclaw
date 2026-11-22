@@ -91,7 +91,8 @@ class WikiService:
             except (ValueError, OSError):
                 extractions.append({"session_id": path.stem, "error": "提取进度无法读取"})
         pending = sum(j["status"] in ("pending", "processing", "failed") for j in repairs) + sum(bool(e.get("pending_count")) for e in extractions)
-        return {"pending": pending, "repairs": repairs, "extractions": extractions}
+        dream = self.wiki.dreams.active()
+        return {"pending": pending + (1 if dream else 0), "repairs": repairs, "extractions": extractions, "dream": dream}
 
     def lint(self, semantic: bool = False) -> dict:
         """规则检查无需模型；只有用户请求的语义检查才调用 LLM。"""

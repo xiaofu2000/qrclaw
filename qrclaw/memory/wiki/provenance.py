@@ -151,6 +151,16 @@ class WikiProvenance:
         self.memory.invalidate_cache()
         self.memory.repair_worker.resume()
 
+    def session_sources(self, session_id: str) -> list[dict]:
+        """某个会话里仍然有效、保留原文的用户/助手正文，按先后顺序。
+
+        压缩会把会话文件里的早期消息换成摘要，但原文在这里还留着；被撤销的来源已清掉原文，不会出现。
+        """
+        with self.memory._lock:
+            sources = self.read()["sources"].values()
+            return sorted((deepcopy(s) for s in sources if s.get("session_id") == session_id and s.get("kind") == "chat"
+                           and s.get("state") == "valid" and s.get("body")), key=lambda s: s["order"])
+
     def current(self, source_ids: list[str]) -> bool:
         """调用方持有 Wiki 锁；写入前核实所有来源仍然有效。"""
         sources = self.read()["sources"]

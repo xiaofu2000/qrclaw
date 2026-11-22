@@ -19,6 +19,15 @@ from qrclaw.tools.registry import (
 )
 
 
+@pytest.fixture(autouse=True)
+def restore_registry():
+    """这些测试会清空全局工具表；结束后恢复，避免影响之后运行的其他测试。"""
+    saved = dict(_tools)
+    yield
+    _tools.clear()
+    _tools.update(saved)
+
+
 # 测试用的参数模型
 class TestArgs(BaseModel):
     text: str = Field(description="测试文本")

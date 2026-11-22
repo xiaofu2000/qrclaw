@@ -10,6 +10,18 @@ from typing import Optional
 import yaml
 
 
+def page_path(pages_dir, name: str):
+    """页面名校验并返回文件路径：不能为空、不能有首尾空白、不能含路径分隔符和换行，不能越出 pages_dir。"""
+    from pathlib import Path
+    pages_dir = Path(pages_dir)
+    if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name.encode("utf-8")) > 252 or any(c in name for c in "/\\\r\n\0"):
+        raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
+    path = pages_dir / f"{name}.md"
+    if not path.resolve().is_relative_to(pages_dir.resolve()):
+        raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
+    return path
+
+
 def wiki_links(content: str) -> list[str]:
     """将普通、别名和章节链接统一为页面名称，去重并保持顺序。"""
     return list(dict.fromkeys(name for link in re.findall(r"\[\[([^\]]+)\]\]", content)

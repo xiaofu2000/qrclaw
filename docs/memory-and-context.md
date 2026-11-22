@@ -139,6 +139,19 @@ memory/
 - **删掉的聊天彻底消失**：聊天消息被删改、来源撤销时，历史版本里引用它的正文会被抹除（只留改动记录），整库版本里引用它的页面会被移除。
 - **接口**：`GET /v1/wiki/pages/{name}/history`、`GET .../history/{revision}`、`POST /v1/wiki/pages/{name}/restore`、`GET /v1/wiki/removed`、`GET|POST /v1/wiki/store-versions`、`POST /v1/wiki/store-versions/{id}/restore`。界面只在记忆库顶部的"版本与恢复"里展示整库版本和已删除页面；单页历史只在后台记录，需要时通过接口查看和回滚。
 
+### 5. 记忆整理（做梦）
+
+用户手动发起，按 Claude 官方教程"代码编排的工作流 + 多个 Agent"实现（设计见 [memory-dreaming-design.md](memory-dreaming-design.md)）：
+
+1. **代码准备**（`memory/wiki/dream.py`）：默认挑上次整理以来有更新的主会话（没整理过取最近 14 天，最多 20 个）；把记忆库复制到 `memory/.dreams/<id>/` 下的 `base/` 和 `pages/`；为每个会话拼出完整记录（来源记录里的有效原文 + 会话文件里还没记录的正文，所以压缩前的早期消息也在）。
+2. **分析员**：每个会话一个 Agent，按顺序跑，只能读自己那份会话记录、读写副本；某个失败只记录原因，继续下一个。
+3. **整理员**：一个 Agent 统一合并重复、解决矛盾、修正链接；没有删除工具，要删一页只能标记"已合并到某页"。
+4. **代码检查**：无法解析的页面还原成整理前内容；"已合并"标记沿合并链找到存在的目标页才删除；被用户删除过的页面去掉；生成新增、删除、修改、合并列表和问题清单。
+5. **切换**（`dreams.apply`）：复用整库替换逻辑，先自动保存整库版本"记忆整理前自动保存"，整理期间原库的改动默认带上（同名以原库为准）；做梦写出的页面不标来源、状态为"来源未追溯"；被移除的旧页面不写删除标记；历史版本里改动者为 `dream`。
+6. **放弃**（`dreams.archive`）：删除副本和过程记录。
+
+两个 Agent 跑在 `memory/wiki/dream_agent.py` 的轻量工具循环里，不走主 Agent 的运行流程（否则做梦自己的对话会被提取进记忆）；工具在 `tools/dream_tools.py`，只对 `dream_analyzer` / `dream_organizer` 两个角色可见，模型只能传页面名、传不了路径。每个 Agent 每一步读了什么、改了什么都记在 `steps/` 里。接口在 `/v1/wiki/dreams` 下。
+
 ---
 
 ## 三、一次请求的完整流程
@@ -180,6 +193,8 @@ memory/
 | `memory/wiki/repair.py` | 来源失效后的后台修复 |
 | `memory/wiki/history.py` | 单页历史版本、改动者、抹除 |
 | `memory/wiki/store_versions.py` | 整库版本与整体退回 |
+| `memory/wiki/dream.py` / `dream_agent.py` / `dream_prompts.py` | 记忆整理工作流、Agent 工具循环、两个 Agent 的提示词 |
+| `tools/dream_tools.py` | 做梦专用工具，只对两个做梦角色可见 |
 | `graph/nodes/memory_extraction.py` | 自动提取的批处理、闲置计时、后台线程 |
 | `graph/nodes/wiki_query.py` | 计划模式下的 Wiki 召回 |
 | `tools/wiki_tools.py` | 暴露给 Agent 的 Wiki 工具 |

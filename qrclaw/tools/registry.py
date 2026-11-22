@@ -14,6 +14,9 @@ _tools: dict = {}
 class AgentType:
     MAIN    = "main"       # 主 Agent，完整工具集
     SUB     = "sub"        # 子 Agent，执行类工具
+    # 记忆整理（做梦）的两个角色：只能读写做梦副本，看不到其他任何工具。
+    DREAM_ANALYZER  = "dream_analyzer"   # 分析员：读一个会话，补充更正记忆
+    DREAM_ORGANIZER = "dream_organizer"  # 整理员：合并重复、解决矛盾、修正链接
 
 
 # ── 各 Agent 默认工具白名单（工具名列表，None 表示继承全量）──────────────────
@@ -24,6 +27,14 @@ _AGENT_TOOL_WHITELIST: dict[str, list[str] | None] = {
         "read_file", "write_file", "str_replace", "list_directory",
         "grep_code", "run_shell", "web_search", "web_fetch",
         "use_skill",
+    ],
+    AgentType.DREAM_ANALYZER: [
+        "memory_list", "memory_read", "memory_search", "memory_create",
+        "memory_str_replace", "memory_update_meta", "transcript_read",
+    ],
+    AgentType.DREAM_ORGANIZER: [
+        "memory_list", "memory_read", "memory_search", "memory_create",
+        "memory_str_replace", "memory_update_meta", "memory_mark_merged",
     ],
 }
 

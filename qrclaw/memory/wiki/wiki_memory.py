@@ -28,7 +28,7 @@ from filelock import FileLock
 from qrclaw.logger import get_logger
 from qrclaw.memory.wiki.history import WikiHistory
 from qrclaw.memory.wiki.index import IndexManager, atomic_write
-from qrclaw.memory.wiki.page import WikiPage, wiki_links
+from qrclaw.memory.wiki.page import WikiPage, page_path, wiki_links
 
 logger = get_logger("qrclaw.memory.wiki.wiki_memory")
 
@@ -88,12 +88,7 @@ class WikiMemory:
     # ── 核心 CRUD ─────────────────────────────────────────────────────────────
 
     def _page_path(self, name: str) -> Path:
-        if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name.encode("utf-8")) > 252 or any(c in name for c in "/\\\r\n\0"):
-            raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
-        path = self.pages_dir / f"{name}.md"
-        if not path.resolve().is_relative_to(self.pages_dir.resolve()):
-            raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
-        return path
+        return page_path(self.pages_dir, name)
 
     def save_page(
         self,
@@ -406,6 +401,14 @@ class WikiMemory:
         """计算反向引用，章节和别名沿用统一解析规则。"""
         return [p.name for p in self.list_pages(include_unavailable=True)
                 if name in p.related + wiki_links(p.content) and p.name != name]
+
+    @property
+    def dreams(self):
+        """按工作空间复用记忆整理（做梦）管理器。"""
+        if getattr(self, "_dreams", None) is None:
+            from qrclaw.memory.wiki.dream import WikiDreams
+            self._dreams = WikiDreams(self)
+        return self._dreams
 
     @property
     def repair_worker(self):

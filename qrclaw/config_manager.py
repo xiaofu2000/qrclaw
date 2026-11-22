@@ -65,6 +65,10 @@ DEFAULT_CONFIG = {
         "history_keep": 20,
         "store_versions_days": 30,
         "store_versions_keep": 5,
+        "dream_max_sessions": 20,
+        "dream_recent_days": 14,
+        "dream_max_steps": 40,
+        "dream_page_max_bytes": 102400,
     },
     "mcp": {
         "servers": [],

@@ -103,46 +103,55 @@ class WikiStoreVersions:
     # ── 退回 ──────────────────────────────────────────────────────────────────
 
     def restore(self, version_id: str, *, actor: str = "restore") -> dict:
-        """整库退回到指定版本：先自动保存当前库，再替换全部页面。
-
-        - 退回的页面版本号一律递增，正在进行的提取或修复会因版本不符而失败，稍后基于新内容重试；
-        - 当前库里多出来的页面移除但不写删除标记，之后的新对话仍能重新建立它们；
-        - 退回的页面若引用了已失效的来源，标为等待整理，交给来源修复。
-        """
+        """整库退回到指定版本：先自动保存当前库，再用版本里的页面替换全部页面。"""
         meta = self._meta(version_id)
+        restored: dict[str, WikiPage] = {}
+        for path in sorted((self._dir(version_id) / "pages").glob("*.md")):
+            page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)
+            if page is not None:
+                restored[page.name] = page
+        when = meta["created_at"][:16].replace("T", " ")
+        return self.replace_pages(restored, actor=actor, operation="restore", detail=f"整库退回到 {when} 的版本",
+                                  backup_actor="system", backup_reason=f"退回到 {when} 的版本前自动保存",
+                                  baselines=meta.get("baselines", {}), log=("整库退回", version_id))
+
+    def replace_pages(self, pages: dict[str, WikiPage], *, keep: set[str] = frozenset(), actor: str, detail: str,
+                      backup_actor: str, backup_reason: str, operation: str | None = None,
+                      baselines: dict | None = None, log: tuple[str, str] = ("替换记忆库", "")) -> dict:
+        """用 pages 替换当前记忆库，keep 里的页面保持原样不动。整库退回和记忆整理切换共用。
+
+        - 同一把锁内先自动保存当前库，备份和替换之间不会混入其他写入，替换本身也能退回；
+        - 写入的页面版本号一律递增，正在进行的提取或修复会因版本不符而失败，稍后基于新内容重试；
+        - 当前库里既不在 pages 也不在 keep 的页面移除，但不写删除标记，之后的新对话仍能重新建立它们；
+        - 写入的页面若引用了已撤销的聊天来源，标为等待整理交给来源修复；只是手动来源因删页被作废的，重新登记确认；
+        - 写入页面的历史基线按 baselines 设置，没有的清掉，避免修复时把旧内容拼回来。
+        """
+        baselines = baselines or {}
         with self.memory._lock:
-            # 同一把锁内先备份再替换，备份和替换之间不会混入其他写入。
-            backup = self.create(actor="system", reason=f"退回到 {meta['created_at'][:16].replace('T', ' ')} 的版本前自动保存")
+            backup = self.create(actor=backup_actor, reason=backup_reason)
             state = self.memory.provenance.read()
-            source_dir = self._dir(version_id) / "pages"
-            restored: dict[str, WikiPage] = {}
-            for path in sorted(source_dir.glob("*.md")):
-                page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)
-                if page is not None:
-                    restored[page.name] = page
             current = {path.stem: self.memory.get_page(path.stem) for path in self.memory.pages_dir.glob("*.md")}
-            when = meta["created_at"][:16].replace("T", " ")
-            detail = f"整库退回到 {when} 的版本"
+            removed = []
             for name, page in current.items():
-                if name in restored or page is None:
+                if name in pages or name in keep or page is None:
                     continue
                 state["page_revisions"][name] = max(page.revision, state["page_revisions"].get(name, 0))
                 self.memory.history.record_delete(page, actor=actor, detail=detail, state=state)
                 self.memory._page_path(name).unlink(missing_ok=True)
                 state["repairs"].pop(name, None)
                 state["baselines"].pop(name, None)
+                removed.append(name)
             requeue = []
-            for name, page in restored.items():
+            for name, page in pages.items():
                 previous = current.get(name)
+                page.name = name
                 page.revision = max(previous.revision if previous else 0, state["page_revisions"].get(name, 0), page.revision) + 1
                 page.updated_at = datetime.now()
                 invalid = [key for key in page.source_ids if state["sources"].get(key, {}).get("state") != "valid"]
                 if any(state["sources"].get(key, {}).get("kind") != "manual" for key in invalid):
-                    # 聊天来源被撤销：不能直接带回旧正文，交给来源修复按剩余有效来源重建。
                     page.status = "pending"
                     requeue.append(name)
                 elif invalid:
-                    # 只是你确认过的手动来源因删页被作废：退回是你的明确操作，按确认内容重新登记。
                     confirmed = self.memory.provenance.add_manual_source(state, name, previous, page.content,
                                                                          page.description, page.tags, page.related)
                     page.source_ids = [key for key in page.source_ids if key not in invalid] + [confirmed]
@@ -150,23 +159,23 @@ class WikiStoreVersions:
                 elif page.status in ("pending", "processing", "failed"):
                     page.status = "ready" if page.source_ids else "legacy"
                 atomic_write(self.memory._page_path(name), page.to_markdown())
-                self.memory.history.record(page, operation="restore", actor=actor, detail=detail, state=state, previous=previous)
+                self.memory.history.record(page, operation=operation or ("update" if previous else "create"),
+                                           actor=actor, detail=detail, state=state, previous=previous)
                 state["deleted_pages"].pop(name, None)
                 state["repairs"].pop(name, None)
-                if name in meta.get("baselines", {}):
-                    state["baselines"][name] = meta["baselines"][name]
+                if name in baselines:
+                    state["baselines"][name] = baselines[name]
                 else:
                     state["baselines"].pop(name, None)
             for name in requeue:
-                self.memory.provenance._queue(state, name, "整库退回后来源已失效")
+                self.memory.provenance._queue(state, name, "替换后来源已失效")
             self.memory.provenance.write(state)
             self.memory.index.rebuild_from_pages_dir()
-            self.memory.index.append_log("整库退回", version_id, f"恢复 {len(restored)} 个页面；退回前已保存为 {backup['id']}")
+            self.memory.index.append_log(log[0], log[1], f"写入 {len(pages)} 个页面，保留 {len(keep)} 个，移除 {len(removed)} 个；替换前已保存为 {backup['id']}")
         self.memory.invalidate_cache()
         if requeue:
             self.memory.repair_worker.resume()
-        return {"restored": sorted(restored), "removed": sorted(set(current) - set(restored)),
-                "backup": backup, "requeued": requeue}
+        return {"restored": sorted(pages), "kept": sorted(keep), "removed": sorted(removed), "backup": backup, "requeued": requeue}
 
     # ── 抹除 ──────────────────────────────────────────────────────────────────
 

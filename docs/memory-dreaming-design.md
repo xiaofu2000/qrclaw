@@ -1,6 +1,6 @@
 # 记忆整理（做梦）设计方案
 
-> 状态：P0 清理、P1 版本已完成；P2 做梦按官方教程重新设计，未实现。现状梳理基于 `dev-webui` 分支 `74451b6`
+> 状态：P0 清理、P1 版本、P2a 后端工作流与 Agent 已完成；P2b 界面、P2c 真实模型运行未做。现状梳理基于 `dev-webui` 分支 `74451b6`
 > 参考：Claude Managed Agents 的 [Dreams](https://platform.claude.com/docs/en/managed-agents/dreams)、[Memory stores](https://platform.claude.com/docs/en/managed-agents/memory)，以及官方教程 [Dreaming with a dynamic workflow](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow)
 > 范围：只改做梦。日常写入（后台自动提取、主动写入）和来源追溯保持现状。做梦本身按官方做法，**不强制标注来源**。
 > 定位：学习用的 demo。优先把"代码编排 + 多个 Agent"的结构做清楚、可观察，不追求成本和性能；所有环节先用同一个模型。
@@ -392,7 +392,7 @@ messages = [系统提示词, 任务说明]
 |---|---|
 | **P0 清理**（已完成） | 删掉无用代码；记忆配置迁入 `Settings`；修正文档 |
 | **P1 版本**（已完成） | 每次修改留版本并记改动者（后台记录，界面不展示单页历史）；整库保存与退回；恢复已删除页面 |
-| **P2a 工作流与 Agent** | 后端全部：任务、挑会话、拼记录、工具、工具循环、两个 Agent、检查、切换、接口。测试里用假模型按剧本调用工具，验证流程 |
+| **P2a 工作流与 Agent**（已完成） | 后端全部：任务、挑会话、拼记录、工具、工具循环、两个 Agent、检查、切换、接口。测试里用假模型按剧本调用工具，验证流程 |
 | **P2b 界面** | 发起、进度、过程回看、结果对比、切换与放弃 |
 | **P2c 真跑一次** | 把你的记忆库复制到临时目录，用真实模型跑一次，看过程记录、调提示词 |
 | **P3 学习延伸** | 分析员并行（体会并发写同一页的问题）、定时触发、在对话里说"整理一下记忆"触发、分析员和整理员用不同模型 |

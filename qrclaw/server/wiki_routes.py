@@ -25,6 +25,17 @@ class StoreVersionRequest(BaseModel):
     reason: str = Field(default="", max_length=200)
 
 
+class StartDreamRequest(BaseModel):
+    """发起记忆整理；session_ids 省略时用默认勾选的会话。"""
+    session_ids: list[str] | None = Field(default=None, max_length=100)
+    instructions: str = Field(default="", max_length=4000)
+
+
+class ApplyDreamRequest(BaseModel):
+    """切换到新库；carry_over 表示带上整理期间原库的改动。"""
+    carry_over: bool = True
+
+
 def build_wiki_router(workspace) -> APIRouter:
     """接口目录由启动工作空间确定，客户端只能传入受校验的页面名称。"""
     router = APIRouter(prefix="/v1/wiki")
@@ -139,5 +150,68 @@ def build_wiki_router(workspace) -> APIRouter:
             return service.wiki.store_versions.restore(version_id, actor="restore")
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ── 记忆整理（做梦）──────────────────────────────────────────────────────
+
+    dreams = service.wiki.dreams
+
+    def dream_call(action):
+        """统一把找不到映射为 404、状态冲突映射为 409；参数错误由全局处理为 400。"""
+        try:
+            return action()
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/dreams/candidates")
+    def dream_candidates():
+        """候选会话及默认勾选。"""
+        return {"items": dreams.candidates()}
+
+    @router.post("/dreams")
+    def start_dream(request: StartDreamRequest):
+        """发起一次记忆整理，后台运行。"""
+        return dream_call(lambda: dreams.start(request.session_ids, request.instructions))
+
+    @router.get("/dreams")
+    def list_dreams(include_archived: bool = False):
+        """记忆整理列表，新的在前。"""
+        return {"items": dreams.list(include_archived)}
+
+    @router.get("/dreams/{dream_id}")
+    def get_dream(dream_id: str):
+        """详情：阶段、每个会话的进度、检查结果、用量。"""
+        return dream_call(lambda: dreams.get(dream_id))
+
+    @router.get("/dreams/{dream_id}/steps/{agent}")
+    def dream_steps(dream_id: str, agent: str):
+        """某个 Agent 的过程记录（analyzer-01、organizer 等）。"""
+        return dream_call(lambda: dreams.steps(dream_id, agent))
+
+    @router.get("/dreams/{dream_id}/pages/{name}")
+    def dream_page(dream_id: str, name: str):
+        """新库里的页面，附整理前和当前原库的同名页面。"""
+        return dream_call(lambda: dreams.page(dream_id, name))
+
+    @router.post("/dreams/{dream_id}/cancel")
+    def cancel_dream(dream_id: str):
+        """取消；正在跑的 Agent 在下一步开始前停下。"""
+        return dream_call(lambda: dreams.cancel(dream_id))
+
+    @router.get("/dreams/{dream_id}/apply-preview")
+    def dream_apply_preview(dream_id: str):
+        """切换前检查：整理期间原库的改动、被你删除的页面。"""
+        return dream_call(lambda: dreams.apply_preview(dream_id))
+
+    @router.post("/dreams/{dream_id}/apply")
+    def apply_dream(dream_id: str, request: ApplyDreamRequest):
+        """切换到新库；切换前自动保存整库版本，可在"版本与恢复"里退回。"""
+        return dream_call(lambda: dreams.apply(dream_id, request.carry_over))
+
+    @router.post("/dreams/{dream_id}/archive")
+    def archive_dream(dream_id: str):
+        """放弃：删除副本和过程记录。"""
+        return dream_call(lambda: dreams.archive(dream_id))
 
     return router
