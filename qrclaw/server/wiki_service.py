@@ -1,4 +1,4 @@
-"""Web 与 Agent 共用的 Wiki 查询、编辑和检查业务逻辑。"""
+"""Web 与 Agent 共用的 Wiki 查询、编辑、版本、做梦和检查业务逻辑。"""
 from dataclasses import asdict
 from pathlib import Path
 
@@ -36,7 +36,7 @@ class WikiService:
                 terms = query.casefold().split()
                 pages = [p for p in pages if all(t in " ".join([p.name, p.description, p.content, *p.tags]).casefold() for t in terms)]
             pages.sort(key=lambda p: (p.updated_at.isoformat(), p.name), reverse=True)
-            jobs = self.wiki.provenance.read()["repairs"]
+            jobs = self.wiki.provenance.read_readonly()["repairs"]
             items = []
             for page in pages[offset:offset + limit]:
                 item = page.to_index_entry()
@@ -50,7 +50,7 @@ class WikiService:
         """详情在同一短锁内读取页面和来源，避免混用不同版本。"""
         self.wiki._page_path(name)
         with self.wiki._lock:
-            if name in self.wiki.provenance.read()["deleted_pages"]:
+            if name in self.wiki.provenance.read_readonly()["deleted_pages"]:
                 raise FileNotFoundError("记忆页面不存在")
             page = self.wiki.get_page(name)
             if page is None:
@@ -74,9 +74,9 @@ class WikiService:
         return result
 
     def status(self) -> dict:
-        """汇总工作空间整理队列和会话提取进度，不返回待处理正文。"""
+        """汇总工作空间整理队列、会话提取进度和正在进行的记忆整理，不返回待处理正文。"""
         with self.wiki._lock:
-            jobs = list(self.wiki.provenance.read()["repairs"].values())
+            jobs = list(self.wiki.provenance.read_readonly()["repairs"].values())
             repairs = [{k: j.get(k) for k in ("name", "status", "reason", "queued_at", "last_attempt", "error", "finished_at")} for j in jobs]
         extractions = []
         for path in sorted((self.wiki.memory_dir / ".extractions").glob("*.json")):
@@ -112,11 +112,12 @@ class WikiService:
                 except ValueError:
                     issues.append({"issue_type": "metadata", "page_name": path.stem, "detail": "页面路径超出工作空间，已拒绝读取", "severity": "error"})
             entries = {entry["name"]: entry for entry in self.wiki.index.all_entries()}
-            sources = self.wiki.provenance.read()["sources"]
+            state = self.wiki.provenance.read_readonly()
+            sources = state["sources"]
             for page in pages:
                 if entries.get(page.name) != page.to_index_entry():
                     issues.append({"issue_type": "index", "page_name": page.name, "detail": "页面与索引不一致", "severity": "warning"})
-                if not self.wiki.retrievable(page):
+                if not self.wiki._retrievable_with_state(page, state):
                     issues.append({"issue_type": "source", "page_name": page.name, "detail": "来源失效或页面等待整理，已暂停 Agent 读取", "severity": "warning"})
                 if not page.source_ids:
                     issues.append({"issue_type": "source", "page_name": page.name, "detail": "历史来源未追溯", "severity": "info"})

@@ -103,6 +103,14 @@ ENV_OVERRIDES: dict[str, tuple[str, str]] = {
     "MEMORY_MIN_TURNS": ("memory", "min_turns"),
     "MEMORY_IDLE_SECONDS": ("memory", "idle_seconds"),
     "MEMORY_COOLDOWN_SECONDS": ("memory", "cooldown_seconds"),
+    "MEMORY_HISTORY_DAYS": ("memory", "history_days"),
+    "MEMORY_HISTORY_KEEP": ("memory", "history_keep"),
+    "MEMORY_STORE_VERSIONS_DAYS": ("memory", "store_versions_days"),
+    "MEMORY_STORE_VERSIONS_KEEP": ("memory", "store_versions_keep"),
+    "MEMORY_DREAM_MAX_SESSIONS": ("memory", "dream_max_sessions"),
+    "MEMORY_DREAM_RECENT_DAYS": ("memory", "dream_recent_days"),
+    "MEMORY_DREAM_MAX_STEPS": ("memory", "dream_max_steps"),
+    "MEMORY_DREAM_PAGE_MAX_BYTES": ("memory", "dream_page_max_bytes"),
     "MCP_ENABLED": ("mcp", "enabled"),
     "MCP_SERVERS": ("mcp", "servers"),  # JSON 数组
 }

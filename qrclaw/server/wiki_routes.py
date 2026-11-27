@@ -1,4 +1,4 @@
-"""工作空间级 Wiki 管理接口，沿用本地服务的访问控制。"""
+"""工作空间级 Wiki 管理、单页版本、整库版本与记忆做梦接口，沿用本地服务的访问控制。"""
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -37,7 +37,7 @@ class ApplyDreamRequest(BaseModel):
 
 
 def build_wiki_router(workspace) -> APIRouter:
-    """接口目录由启动工作空间确定，客户端只能传入受校验的页面名称。"""
+    """接口目录由启动工作空间确定，客户端只能传入受校验的页面或任务标识。"""
     router = APIRouter(prefix="/v1/wiki")
     service = WikiService(workspace.memory_dir)
 
