@@ -52,8 +52,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
-const sessionPath = (sessionId: string) => `/v1/sessions/${encodeURIComponent(sessionId)}`
-const jsonBody = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+export const sessionPath = (sessionId: string) => `/v1/sessions/${encodeURIComponent(sessionId)}`
+export const jsonBody = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 /** 客户端已缓存的同一历史版本的长度；带上后服务端只返回新增的消息和事件。 */
 export type SessionCursor = { historyVersion: number; messages: number; events: number }
@@ -102,6 +102,8 @@ export type SystemConfigResponse = {
     min_turns: number
     idle_seconds: number
     cooldown_seconds: number
+    dream_schedule_enabled: boolean
+    dream_schedule_time: string
   }
   search: {
     has_tavily_api_key: boolean
@@ -147,6 +149,8 @@ export type SystemConfigPatch = {
     min_turns: number
     idle_seconds: number
     cooldown_seconds: number
+    dream_schedule_enabled: boolean
+    dream_schedule_time: string
   }>
   search?: Partial<{
     tavily_api_key: string | null
@@ -221,6 +225,10 @@ export function createApiClient() {
   const scopedWikiRequest = <T>(path: string, init?: RequestInit) => scopedRequest<T>(`/v1/wiki${path}`, init)
 
   return {
+    /** 供各功能在自己目录的 xxxApi.ts 里调用 JSON 接口：自动拼接地址、带工作空间头，失败时抛出带 status 的错误。 */
+    request: scopedRequest,
+    /** 上传、下载等非 JSON 场景用的原始 fetch：自动拼接地址并带工作空间头，响应由调用方自行处理。 */
+    fetchRaw(path: string, init?: RequestInit) { return fetch(`${baseUrl}${path}`, withWorkspace(init)) },
     /** 分页读取记忆摘要，网络取消不重复提交写入。 */
     listWikiPages(query: string, offset = 0, signal?: AbortSignal) {
       return scopedWikiRequest<WikiPageList>(`/pages?q=${encodeURIComponent(query)}&offset=${offset}&limit=20`, { signal })
@@ -365,3 +373,6 @@ export function createApiClient() {
     },
   }
 }
+
+/** 各功能模块声明依赖时使用，例如 Pick<ApiClient, 'request' | 'fetchRaw'>。 */
+export type ApiClient = ReturnType<typeof createApiClient>

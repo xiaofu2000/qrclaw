@@ -1,11 +1,14 @@
 import type { AgentActivity, Message, RunStatus, SessionDetail, SubAgentCard } from '../../lib/types'
 import { progressEvents, type SessionStats } from '../chat/chatModel'
 import { ArrowLeft, X } from 'lucide-react'
+import type { ApiClient } from '../../lib/api'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AgentAvatar } from '../../components/AgentAvatar'
 
 type InspectorPanelProps = {
+  /** 运行轨迹等功能调用接口用。 */
+  api?: ApiClient
   session?: SessionDetail | null
   status: RunStatus
   queued: boolean

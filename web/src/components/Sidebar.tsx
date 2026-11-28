@@ -1,9 +1,12 @@
 import { Plus, Library, MessageSquare, Inbox, HardDrive, Settings, X } from 'lucide-react'
 import { ConversationList } from '../features/conversations/ConversationList'
 import type { AgentActivity, Conversation } from '../lib/types'
+import type { ApiClient } from '../lib/api'
 import { AgentSprite } from './AgentSprite'
 
 type SidebarProps = {
+  /** 会话搜索、导出等功能调用接口用。 */
+  api?: ApiClient
   conversations: Conversation[]
   activeId: string
   runningIds: Set<string>

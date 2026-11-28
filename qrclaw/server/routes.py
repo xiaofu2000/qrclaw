@@ -42,6 +42,10 @@ from .schemas import (
 from .session_service import SessionService, reload_session, session_file
 from .session_titles import schedule_title
 from .wiki_routes import build_wiki_router
+from .trace_routes import build_trace_router
+from .upload_routes import build_upload_router
+from .session_search_routes import build_session_search_router
+from .scheduler_routes import build_scheduler_router
 
 logger = get_logger("qrclaw.server.routes")
 # 同时执行的对话数上限，超出的请求显示「等待执行」。每次运行的会话、工作空间、上下文和记忆节点都按线程隔离，
@@ -70,6 +74,11 @@ def build_router(workspace: Workspace) -> APIRouter:
     router = APIRouter()
     service = SessionService(workspace)
     router.include_router(build_wiki_router(workspace))
+    # 各功能的接口写在各自的文件里；这些路由先于下面的 /v1/sessions/{session_id} 注册。
+    router.include_router(build_trace_router(workspace))
+    router.include_router(build_upload_router(workspace))
+    router.include_router(build_session_search_router(workspace))
+    router.include_router(build_scheduler_router(workspace))
     runs: dict[str, str] = {}
     failures: dict[str, str] = {}
     run_done_events: dict[str, Event] = {}

@@ -22,7 +22,7 @@ from .session_service import SessionService
 logger = get_logger("qrclaw.server.workspace_hub")
 
 _WORKSPACE_EXACT_PATHS = frozenset({"/health", "/v1/models", "/v1/sessions", "/v1/chat", "/v1/wiki"})
-_WORKSPACE_PREFIXES = ("/v1/sessions/", "/v1/chat/", "/v1/wiki/")
+_WORKSPACE_PREFIXES = ("/v1/sessions/", "/v1/chat/", "/v1/wiki/", "/v1/search/", "/v1/schedule/")
 
 
 def _is_workspace_route(path: str) -> bool:

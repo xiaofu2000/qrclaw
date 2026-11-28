@@ -135,7 +135,7 @@ export function App() {
   return (
     <div className="app-shell" data-view={settingsOpen ? 'settings' : memoryOpen ? 'memory' : inboxOpen ? 'inbox' : 'chat'}>
       {(sidebarOpen || drawerInspector) && <button className="panel-backdrop" aria-label="关闭面板" onClick={() => { setSidebarOpen(false); setInspectorOpen(false) }} />}
-        <Sidebar conversations={chat.conversations} activeId={chat.activeId} runningIds={chat.runningIds} unreadIds={chat.unreadIds} mutatingIds={chat.mutatingIds}
+        <Sidebar api={api} conversations={chat.conversations} activeId={chat.activeId} runningIds={chat.runningIds} unreadIds={chat.unreadIds} mutatingIds={chat.mutatingIds}
           open={sidebarOpen} creating={chat.creating || chat.loading && !chat.activeId} activity={narrow ? null : chat.activity}
           inboxOpen={inboxOpen} settingsOpen={settingsOpen} workspaceId={workspaceId} inboxCount={inboxCount}
           onOpenInbox={openInbox} onOpenSettings={openSettings}
@@ -182,7 +182,7 @@ export function App() {
           </div>
           </main>
         </div>
-        {chatView && (wide || inspectorOpen) && <InspectorPanel session={chat.session} status={chat.status} queued={chat.queued}
+        {chatView && (wide || inspectorOpen) && <InspectorPanel api={api} session={chat.session} status={chat.status} queued={chat.queued}
           activity={chat.activity} planEnabled={chat.planEnabled} contextUsage={chat.contextUsage} cards={chat.cards} stats={chat.stats}
           selectedCard={chat.selectedCard} childSession={chat.childSession} childMessages={chat.childMessages}
           childStreaming={chat.childStreaming} onSelectSubAgent={id => chat.selectSubAgent(id)} onMainAgent={() => chat.selectSubAgent(null)}
