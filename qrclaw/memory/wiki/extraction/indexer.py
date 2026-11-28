@@ -60,11 +60,6 @@ class ExtractionIndexer:
                 self._save_state(state)
             return result
 
-    def reset(self) -> None:
-        """显式重置进度，不在读取异常时自动覆盖原文件。"""
-        with self.lock:
-            self._save_state(ExtractionState())
-
     def discard(self) -> None:
         """会话删除后清理其提取状态。"""
         with self.lock:

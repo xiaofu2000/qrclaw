@@ -42,7 +42,7 @@ def run_react_loop(
     on_delta: Optional[Callable[[str], None]] = None,
 ) -> str:
     """
-    通用 ReAct 循环核心，供 ReactLoopNode 和 MemoryExtractionNode 等复用。
+    通用 ReAct 循环核心，供 ReactLoopNode 使用。
 
     Args:
         messages: 初始消息列表（system + 任务描述）
