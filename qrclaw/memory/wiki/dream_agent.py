@@ -45,19 +45,26 @@ def run_agent(*, llm, role: str, system_prompt: str, task: str, context: dream_t
     schemas = get_schemas(role)
     allowed = {schema["function"]["name"] for schema in schemas}
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": task}]
-    record = {"role": role, "task": task, "steps": []}
+    # 过程记录：模型开局看到的全部上下文（系统提示词 + 任务说明）、它能用的工具，以及之后的每一步。
+    record = {"role": role, "status": "running", "system_prompt": system_prompt, "task": task,
+              "available_tools": sorted(allowed), "max_steps": max_steps, "steps": []}
     run = AgentRun()
     dream_tools.set_context(context)
     try:
+        # 先写一份只有开局上下文的记录，第一步还在等模型时界面就能看到它拿到了什么。
+        atomic_write_json(record_path, record)
         while run.steps < max_steps:
             if should_cancel():
                 raise DreamCanceled()
             response = llm.chat(messages, tools=schemas)
             run.steps += 1
-            run.usage["input_tokens"] += response.prompt_tokens or 0
-            run.usage["output_tokens"] += response.completion_tokens or 0
+            usage = {"input_tokens": response.prompt_tokens or 0, "output_tokens": response.completion_tokens or 0}
+            run.usage["input_tokens"] += usage["input_tokens"]
+            run.usage["output_tokens"] += usage["output_tokens"]
             messages.append(assistant_response_to_message(response))
-            step = {"index": run.steps, "content": response.content or "", "tools": []}
+            step = {"index": run.steps, "content": response.content or "", "tools": [], "usage": usage}
+            if response.reasoning_content:
+                step["reasoning"] = response.reasoning_content
             record["steps"].append(step)
             if not response.tool_calls:
                 run.status, run.summary = "done", (response.content or "").strip()
