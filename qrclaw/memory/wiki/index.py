@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 from uuid import uuid4
 
 from qrclaw.logger import get_logger
@@ -113,18 +112,9 @@ class IndexManager:
         self._rebuild_index_md(pages)
         logger.debug(f"IndexManager.remove: {name}")
 
-    def get_entry(self, name: str) -> Optional[dict]:
-        """从 index.json 快速查找页面元数据（不读磁盘页面文件）"""
-        data = self._read_json()
-        return next((p for p in data.get("pages", []) if p["name"] == name), None)
-
     def all_entries(self) -> list[dict]:
         """返回所有页面元数据列表"""
         return self._read_json().get("pages", [])
-
-    def exists(self, name: str) -> bool:
-        """检查页面是否存在于索引中"""
-        return self.get_entry(name) is not None
 
     # ── 重建 index.md ─────────────────────────────────────────────────────────
 

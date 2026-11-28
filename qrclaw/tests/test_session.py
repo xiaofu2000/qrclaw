@@ -16,8 +16,8 @@ from qrclaw.memory.context.session import (
     list_sessions,
     get_last_session_id,
     delete_session,
-    count_tokens,
 )
+from qrclaw.memory.token_utils import count_messages_tokens as count_tokens
 
 
 class TestSessionCreation:

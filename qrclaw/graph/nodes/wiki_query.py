@@ -36,14 +36,6 @@ class WikiQueryResult:
     # 注入后的上下文字符串，可直接拼接到 prompt 中
     injected_context: str
 
-    @property
-    def is_empty(self) -> bool:
-        return len(self.pages) == 0
-
-    @property
-    def page_count(self) -> int:
-        return len(self.pages)
-
     def __str__(self) -> str:
         return self.injected_context
 

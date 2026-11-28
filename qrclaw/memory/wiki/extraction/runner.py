@@ -77,7 +77,6 @@ class ExtractionRunner:
     def _init_llm_analyzer(self):
         """懒加载初始化 LLM analyzer"""
         from qrclaw.llm_service import get_llm_service
-        from qrclaw.memory.wiki.extraction import WikiLLMAnalyzer
         self.llm_analyzer = WikiLLMAnalyzer(get_llm_service(), self.config,
             schema_rules=(self.wiki_memory.memory_dir / "SCHEMA.md").read_text(encoding="utf-8"))
 

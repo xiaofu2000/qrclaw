@@ -102,10 +102,6 @@ def delete_session(session_id: str, sessions_dir: Path, *, before_delete: Callab
     return False
 
 
-def count_tokens(messages: list[dict]) -> int:
-    return count_messages_tokens(messages)
-
-
 class Session:
     def __init__(self, sessions_dir: Path, session_id: str = None, resume: bool = True):
         if session_id is not None:
