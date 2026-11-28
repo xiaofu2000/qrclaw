@@ -42,7 +42,11 @@ def start_memory_dream(instructions: str = "") -> str:
         active = dreams.active()
         if active is not None:
             return f"没有开始新的整理：已经有一次记忆整理正在进行（{active['id']}）。{WHERE_TO_LOOK}"
-        dream = dreams.start(None, instructions, trigger="chat")
+        # 当前会话还在进行，不参与整理；命令行模式不登记运行中的会话，所以在这里明确排除。
+        from qrclaw.run_context import get_session
+        current_id = getattr(get_session(), "session_id", None)
+        session_ids = [item["id"] for item in dreams.candidates() if item["selected"] and item["id"] != current_id]
+        dream = dreams.start(session_ids, instructions, trigger="chat")
     except ValueError as exc:
         # 没有候选会话：当前这个对话正在进行，要等聊完才能被整理。
         return (f"没有开始整理：{exc}。正在进行的对话（包括当前这个）不会被整理，"

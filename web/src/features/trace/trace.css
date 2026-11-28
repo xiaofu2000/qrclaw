@@ -6,9 +6,9 @@
 .trace-hint { margin: 0; color: var(--faint); font-size: 12px; line-height: 1.6; }
 .trace-error { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; color: var(--danger); background: var(--danger-soft); font-size: 13px; overflow-wrap: anywhere; }
 .trace-turns { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
-.trace-turn > summary { display: flex; flex-direction: column; gap: 1px; padding: 6px 0; cursor: pointer; list-style: none; }
+.trace-turn > summary { display: grid; grid-template-columns: 14px minmax(0, 1fr); row-gap: 1px; padding: 6px 0; cursor: pointer; list-style: none; }
 .trace-turn > summary::-webkit-details-marker { display: none; }
-.trace-turn > summary::before { content: '▸'; float: left; margin-right: 6px; color: var(--faint); font-size: 11px; }
+.trace-turn > summary::before { content: '▸'; grid-row: 1 / span 2; color: var(--faint); font-size: 11px; line-height: 20px; }
 .trace-turn[open] > summary::before { content: '▾'; }
 .trace-turn-title { font-size: 14px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trace-turn-meta { color: var(--muted); font-size: 12px; }

@@ -52,10 +52,13 @@ export function Composer({ value, onChange, onSend, onStop, stopping = false, di
     if (files.length && canAttach) onAddFiles?.(files)
   }
 
-  /** 剪贴板里只有文件（如截图）时作为附件；同时带文字时照常粘贴文字。 */
+  /** 剪贴板里只有文件（如截图），或文字只是这些文件的名字（从访达复制文件）时作为附件；带其他文字时照常粘贴文字。 */
   function paste(event: ClipboardEvent<HTMLTextAreaElement>) {
     const files = Array.from(event.clipboardData?.files ?? [])
-    if (!files.length || !canAttach || event.clipboardData.getData('text/plain')) return
+    if (!files.length || !canAttach) return
+    const names = new Set(files.map(file => file.name))
+    const lines = event.clipboardData.getData('text/plain').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    if (!lines.every(line => names.has(line))) return
     event.preventDefault()
     addFiles(files)
   }
