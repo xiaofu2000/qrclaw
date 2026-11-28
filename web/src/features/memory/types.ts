@@ -1,3 +1,5 @@
+import type { DreamSummary } from './dream/types'
+
 /** Wiki 摘要与来源状态，与后端持久化字段对应。 */
 export type WikiSummary = {
   name: string; description: string; tags: string[]; related: string[]; revision: number
@@ -20,6 +22,8 @@ export type WikiPageList = { items: WikiSummary[]; total: number; offset: number
 export type WikiStatus = {
   pending: number; repairs: WikiRepair[]
   extractions: { session_id: string; pending_count?: number; total_extractions?: number; last_attempt?: number; last_completed?: number; status?: string; error?: string }[]
+  /** 正在排队或运行的记忆整理（摘要），没有时为 null。 */
+  dream?: DreamSummary | null
 }
 export type WikiLintReport = {
   total_pages: number; issues: { issue_type: string; page_name: string; detail: string; severity: string }[]

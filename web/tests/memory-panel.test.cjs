@@ -24,7 +24,7 @@ function panel() {
     useRef(initial) { return (slots[cursor++] ??= { current: initial }) },
   }
   const exports = loadModule('src/features/memory/MemoryPanel.tsx', { globals: { requestAnimationFrame: fn => fn() },
-    mocks: { react, './useMemoryWorkspace': {}, 'react-markdown': {}, 'remark-gfm': {} } })
+    mocks: { react, './useMemoryWorkspace': {}, './dream/useDreamWorkspace': {}, 'react-markdown': {}, 'remark-gfm': {} } })
   return { model, selections, sessions,
     render() { cursor = 0; nodes = collectNodes(exports.MemoryPanel({ model, onOpenSession: id => sessions.push(id) })); return this },
     find(match) { const node = nodes.find(match); assert.ok(node, '应找到指定控件'); return node },
