@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 import uuid
 
-from qrclaw.memory.wiki.index import atomic_write
+from qrclaw.memory.fileio import atomic_write_json, file_signature
 from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages, message_version
 from qrclaw.memory.wiki.page import wiki_links
 
@@ -50,16 +50,9 @@ class WikiProvenance:
         self._cache_sig: tuple[int, int, int, int] | None = None
         self._cache_state: dict | None = None
 
-    def _file_sig(self) -> tuple[int, int, int, int] | None:
-        try:
-            st = self.path.stat()
-        except FileNotFoundError:
-            return None
-        return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
-
     def read_readonly(self) -> dict:
         """只读访问缓存的来源状态快照（调用方绝不能原地修改返回值）。"""
-        sig = self._file_sig()
+        sig = file_signature(self.path)
         if sig is None:
             self._cache_sig = None
             self._cache_state = None
@@ -97,8 +90,8 @@ class WikiProvenance:
 
     def write(self, state: dict) -> None:
         """调用方持有 Wiki 锁；单文件原子替换并同步更新内存缓存签名。"""
-        atomic_write(self.path, json.dumps(state, ensure_ascii=False, indent=2))
-        sig = self._file_sig()
+        atomic_write_json(self.path, state)
+        sig = file_signature(self.path)
         if sig is not None:
             self._cache_sig = sig
             self._cache_state = deepcopy(state)

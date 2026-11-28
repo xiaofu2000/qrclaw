@@ -14,9 +14,9 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
-from uuid import uuid4
 
 from qrclaw.logger import get_logger
+from qrclaw.memory.fileio import atomic_write, atomic_write_json  # atomic_write 仍按本模块路径被工具层导入
 from qrclaw.memory.wiki.page import WikiPage
 
 logger = get_logger("qrclaw.memory.wiki.index")
@@ -24,15 +24,6 @@ logger = get_logger("qrclaw.memory.wiki.index")
 INDEX_JSON = "index.json"
 INDEX_MD = "index.md"
 LOG_MD = "log.md"
-
-
-def atomic_write(path: Path, content: str) -> None:
-    temp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    try:
-        temp.write_text(content, encoding="utf-8")
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 class IndexManager:
@@ -80,7 +71,7 @@ class IndexManager:
     def _write_json(self, data: dict) -> None:
         """写入 index.json"""
         data["updated_at"] = _now()
-        atomic_write(self._index_json_path, json.dumps(data, ensure_ascii=False, indent=2))
+        atomic_write_json(self._index_json_path, data)
 
     # ── 页面索引操作 ──────────────────────────────────────────────────────────
 
@@ -172,8 +163,7 @@ class IndexManager:
                 logger.warning("页面路径超出工作空间，跳过：%s", md_file.name)
                 continue
             try:
-                text = md_file.read_text(encoding="utf-8")
-                page = WikiPage.from_markdown(text, fallback_name=md_file.stem)
+                page = WikiPage.from_file(md_file)
             except (ValueError, OSError) as exc:
                 logger.warning("解析页面失败，保留文件供检查：%s，%s", md_file.name, exc)
                 continue

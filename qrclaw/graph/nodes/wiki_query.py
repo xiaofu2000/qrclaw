@@ -152,9 +152,9 @@ class WikiQueryNode:
         logger.info(f"WikiQueryNode: LLM 选中 {len(selected)} 个页面: {[p.name for p in selected]}")
 
         # 第二步：构建页面详情列表（已包含正文）
+        from qrclaw.tools.wiki_tools import read_wiki_content
         pages_detail: list[dict] = []
         for page in selected:
-            from qrclaw.tools.wiki_tools import read_wiki_content
             readable = read_wiki_content(self.wiki, page.name)
             if "error" in readable or readable.get("duplicate"):
                 continue

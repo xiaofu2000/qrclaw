@@ -27,7 +27,8 @@ from filelock import FileLock
 from qrclaw.home import qrclaw_home
 from qrclaw.logger import get_logger
 from qrclaw.memory.wiki.history import WikiHistory
-from qrclaw.memory.wiki.index import IndexManager, atomic_write
+from qrclaw.memory.fileio import atomic_write, file_signature
+from qrclaw.memory.wiki.index import IndexManager
 from qrclaw.memory.wiki.page import WikiPage, page_path, wiki_links
 from qrclaw.memory.wiki.search_ranker import WeightedField, rank_documents
 
@@ -41,14 +42,6 @@ _SELECTOR_PREFILTER_LIMIT = 30
 _instances: dict[Path, "WikiMemory"] = {}
 # 多个会话可能同时第一次访问同一目录；不加锁会各建一个实例，实例上的锁就互相看不见。
 _instances_lock = threading.RLock()
-
-
-def _path_sig(path: Path) -> tuple[int, int, int] | None:
-    try:
-        st = path.stat()
-    except FileNotFoundError:
-        return None
-    return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
 class WikiMemory:
@@ -252,8 +245,7 @@ class WikiMemory:
         if not filepath.exists():
             return None
         try:
-            text = filepath.read_text(encoding="utf-8")
-            return WikiPage.from_markdown(text, fallback_name=name)
+            return WikiPage.from_file(filepath, fallback_name=name)
         except Exception as e:
             logger.error(f"读取页面失败: {name}, {e}")
             return None
@@ -414,9 +406,9 @@ class WikiMemory:
 
     def _index_signature(self) -> tuple:
         return (
-            _path_sig(self.pages_dir),
-            _path_sig(self.memory_dir / "index.json"),
-            _path_sig(self.provenance.path),
+            file_signature(self.pages_dir),
+            file_signature(self.memory_dir / "index.json"),
+            file_signature(self.provenance.path),
         )
 
     def load_index(self) -> str:

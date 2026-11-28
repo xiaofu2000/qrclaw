@@ -6,11 +6,11 @@
 - 保留窗口：从最新消息往前选，只限制 tokens（不限制条数）
 - 递归摘要：检测旧摘要，有则合并一起压缩，保证信息不丢失
 
-Token 计算：使用 tiktoken 精确计算，支持 GPT-4o 等模型
+Token 计算：使用 litellm token_counter，按当前模型选择分词器
 """
 from collections import deque
 from filelock import FileLock
-from qrclaw.memory.token_utils import count_text_tokens
+from qrclaw.memory.token_utils import count_messages_tokens, count_text_tokens
 from qrclaw.config import (
     COMPRESS_SUMMARY_TARGET_TOKENS, COMPRESS_RECENT_MAX_TOKENS,
     COMPRESS_TARGET_MIN_RATIO, COMPRESS_TARGET_MAX_RATIO,
@@ -23,13 +23,11 @@ logger = get_logger("qrclaw.memory.compressor")
 
 def count_tokens(messages: list[dict]) -> int:
     """计算消息列表的 token 数（基于 litellm token_counter）"""
-    from qrclaw.memory.token_utils import count_messages_tokens
     return count_messages_tokens(messages)
 
 
 def _msg_token_count(msg: dict) -> int:
     """计算单条消息的 token 数"""
-    from qrclaw.memory.token_utils import count_messages_tokens
     return count_messages_tokens([msg])
 
 

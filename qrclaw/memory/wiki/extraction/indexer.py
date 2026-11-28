@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import Callable, TypeVar
 import json
 import math
-import uuid
 
 from filelock import FileLock
+
+from qrclaw.memory.fileio import atomic_write_json
 
 T = TypeVar("T")
 
@@ -102,9 +103,4 @@ class ExtractionIndexer:
 
     def _save_state(self, state: ExtractionState) -> None:
         """原子替换状态文件，写入失败时保留旧文件。"""
-        temporary = self.state_file.with_name(f".{self.state_file.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            temporary.write_text(json.dumps(asdict(state), ensure_ascii=False, indent=2), encoding="utf-8")
-            temporary.replace(self.state_file)
-        finally:
-            temporary.unlink(missing_ok=True)
+        atomic_write_json(self.state_file, asdict(state))

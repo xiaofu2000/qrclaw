@@ -30,7 +30,7 @@ from qrclaw.logger import get_logger
 from qrclaw.memory.wiki.dream_agent import DreamCanceled, run_agent
 from qrclaw.memory.wiki.dream_prompts import ANALYZER_SYSTEM, ORGANIZER_SYSTEM, analyzer_task, organizer_task
 from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages, message_version
-from qrclaw.memory.wiki.index import atomic_write
+from qrclaw.memory.fileio import atomic_write, atomic_write_json
 from qrclaw.memory.wiki.page import WikiPage, wiki_links
 from qrclaw.tools import dream_tools
 from qrclaw.tools.registry import AgentType
@@ -82,14 +82,18 @@ class WikiDreams:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def _save(self, dream: dict) -> None:
-        atomic_write(self._dir(dream["id"]) / "dream.json", json.dumps(dream, ensure_ascii=False, indent=2))
+        atomic_write_json(self._dir(dream["id"]) / "dream.json", dream)
 
-    def _update(self, dream_id: str, **changes) -> dict:
+    def _edit(self, dream_id: str, change) -> dict:
+        """加锁读出任务记录，交给 change 原地修改后写回；并行的分析员都经这里更新进度。"""
         with self._lock:
             dream = self.get(dream_id)
-            dream.update(changes)
+            change(dream)
             self._save(dream)
             return dream
+
+    def _update(self, dream_id: str, **changes) -> dict:
+        return self._edit(dream_id, lambda dream: dream.update(changes))
 
     def list(self, include_archived: bool = False) -> list[dict]:
         """新的在前；只返回摘要。"""
@@ -317,21 +321,18 @@ class WikiDreams:
                             task=analyzer_task(session["title"], session["id"], dream["instructions"], dream["deleted_pages"]),
                             transcript=transcript, on_step=lambda r: self._set_session(dream_id, index, steps=r.steps))
         status = RUN_STATUS.get(run.status, "failed")
-        with self._lock:
-            current = self.get(dream_id)
+
+        def finish(current: dict) -> None:
             current["sessions"][index].update(status=status, steps=run.steps, summary=run.summary, error=run.error,
                                               changes=len(run.changes), agent=name)
             self._add_usage(current, run.usage)
-            self._save(current)
+        self._edit(dream_id, finish)
         if status == "canceled":
             return status, None
         return status, f"{session['title']}：{run.summary or run.error or '没有总结'}"
 
     def _set_session(self, dream_id: str, index: int, **changes) -> None:
-        with self._lock:
-            dream = self.get(dream_id)
-            dream["sessions"][index].update(changes)
-            self._save(dream)
+        self._edit(dream_id, lambda dream: dream["sessions"][index].update(changes))
 
     def _organize(self, dream_id: str, summaries: list[str]) -> None:
         """一个整理员统一整理；它失败了整次记忆整理就失败（副本保留可查看）。"""
@@ -339,19 +340,16 @@ class WikiDreams:
         self._update(dream_id, organizer=dict(dream["organizer"], status="running"))
 
         def on_step(run):
-            with self._lock:
-                current = self.get(dream_id)
-                current["organizer"]["steps"] = run.steps
-                self._save(current)
+            self._edit(dream_id, lambda current: current["organizer"].update(steps=run.steps))
         run = self._run_one(dream_id, role=AgentType.DREAM_ORGANIZER, name="organizer", system_prompt=ORGANIZER_SYSTEM,
                             task=organizer_task(dream["deleted_pages"], summaries, dream["instructions"]), transcript=None, on_step=on_step)
         status = RUN_STATUS.get(run.status, "failed")
-        with self._lock:
-            current = self.get(dream_id)
+
+        def finish(current: dict) -> None:
             current["organizer"] = {"status": status, "steps": run.steps, "summary": run.summary, "error": run.error,
                                     "changes": len(run.changes)}
             self._add_usage(current, run.usage)
-            self._save(current)
+        self._edit(dream_id, finish)
         if run.status == "canceled":
             raise DreamCanceled()
         if status == "failed":
@@ -364,7 +362,7 @@ class WikiDreams:
         pages, broken = {}, {}
         for path in sorted(directory.glob("*.md")):
             try:
-                page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)
+                page = WikiPage.from_file(path)
                 if page is None or not page.content.strip():
                     raise ValueError("页面为空")
                 pages[path.stem] = page
@@ -446,7 +444,7 @@ class WikiDreams:
         def read(path: Path):
             if not path.exists():
                 return None
-            page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=name)
+            page = WikiPage.from_file(path, fallback_name=name)
             return None if page is None else {"content": page.content, "description": page.description,
                                               "tags": page.tags, "related": page.related}
         return {"name": name, "new": read(page_path(directory / "pages", name)),

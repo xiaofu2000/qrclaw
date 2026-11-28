@@ -7,6 +7,7 @@ from filelock import FileLock
 
 from qrclaw.logger import get_logger
 from qrclaw.memory.context.session.events import SessionEvent, with_status_code
+from qrclaw.memory.fileio import atomic_write, file_signature
 from qrclaw.memory.token_utils import count_messages_tokens
 
 logger = get_logger("qrclaw.memory.context.session")
@@ -25,15 +26,12 @@ def _session_path(sessions_dir: Path, session_id: str) -> Path:
 def _normalize_message(message: dict) -> dict:
     if "kind" not in message:
         role = message.get("role")
-        if role == "user":
-            message["kind"] = "user"
-        elif role == "assistant":
-            message["kind"] = "assistant"
-        elif role == "tool":
-            message["kind"] = "tool"
-        else:
-            message["kind"] = "message"
+        message["kind"] = role if role in ("user", "assistant", "tool") else "message"
     return message
+
+
+def _new_session_id() -> str:
+    return f"{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
 
 
 def latest_reply_id(messages: list[dict], history_version: int = 0) -> str | None:
@@ -104,31 +102,17 @@ def delete_session(session_id: str, sessions_dir: Path, *, before_delete: Callab
 
 class Session:
     def __init__(self, sessions_dir: Path, session_id: str = None, resume: bool = True):
+        last_id = get_last_session_id(sessions_dir) if session_id is None and resume else None
         if session_id is not None:
             self.session_id = session_id
-        elif resume:
-            last_id = get_last_session_id(sessions_dir)
-            if last_id:
-                self.session_id = last_id
-                logger.info(f"恢复最近的会话: {last_id}")
-            else:
-                short = uuid.uuid4().hex[:8]
-                self.session_id = f"{datetime.now().strftime('%Y%m%d')}-{short}"
-                logger.info(f"创建新会话: {self.session_id}")
+        elif last_id:
+            self.session_id = last_id
+            logger.info(f"恢复最近的会话: {last_id}")
         else:
-            short = uuid.uuid4().hex[:8]
-            self.session_id = f"{datetime.now().strftime('%Y%m%d')}-{short}"
+            self.session_id = _new_session_id()
             logger.info(f"创建新会话: {self.session_id}")
 
-        self.messages: list[dict] = []
-        self.events: list[dict] = []
-        self.title: str | None = None
-        self.history_version = 0
-        self.prompt_tokens = 0
-        self.context_overhead_tokens = 0
-        self.completion_tokens = 0
-        self.total_tokens = 0
-        self.usage = dict.fromkeys(USAGE_KEYS, 0)
+        self._reset_state()
         self.run_usage = dict.fromkeys(USAGE_KEYS, 0)
         # 最近一次由本对象读取或写入的文件状态；文件未变时 _load 直接复用内存内容，不再整份解析。
         self._disk_signature: tuple[int, ...] | None = None
@@ -241,50 +225,39 @@ class Session:
             self.total_tokens = self.usage["total_tokens"]
             self._save()
 
+    def _reset_state(self) -> None:
+        """回到空会话：没有消息、事件、标题和用量。"""
+        self.messages: list[dict] = []
+        self.events: list[dict] = []
+        self.title: str | None = None
+        self.history_version = 0
+        self.prompt_tokens = 0
+        self.context_overhead_tokens = 0
+        self.completion_tokens = 0
+        self.total_tokens = 0
+        self.usage = dict.fromkeys(USAGE_KEYS, 0)
+
     def clear(self):
         with FileLock(f"{self._path}.lock"):
-            self.messages = []
-            self.prompt_tokens = 0
-            self.context_overhead_tokens = 0
-            self.completion_tokens = 0
-            self.total_tokens = 0
-            self.usage = dict.fromkeys(USAGE_KEYS, 0)
+            self._reset_state()
             self.run_usage = dict.fromkeys(USAGE_KEYS, 0)
-            self.events = []
-            self.title = None
-            self.history_version = 0
             self._disk_signature = None
             if self._path.exists():
                 self._path.unlink()
 
     def _save(self, *, before_replace: Callable[[str], None] | None = None):
         """原子保存；可在替换前持久化与聊天删改绑定的来源撤销。"""
-        temp_path = self._path.with_name(f".{self._path.name}.{uuid.uuid4().hex}.tmp")
         try:
             text = json.dumps({"messages": self.messages, "events": self.events, "usage": self.usage,
                             "title": self.title, "history_version": self.history_version,
                             "context_overhead_tokens": self.context_overhead_tokens}, ensure_ascii=False, indent=2)
-            temp_path.write_text(text, encoding="utf-8")
-            if before_replace is not None:
-                before_replace(text)
-            temp_path.replace(self._path)
-            self._disk_signature = self._stat_signature()
+            atomic_write(self._path, text, before_replace=before_replace)
+            self._disk_signature = file_signature(self._path)
         except Exception as e:
             # 内存可能含未落盘的改动，下次读取必须重新解析文件。
             self._disk_signature = None
             logger.error(f"会话保存失败: {e}", exc_info=True)
             raise
-        finally:
-            temp_path.unlink(missing_ok=True)
-
-    def _stat_signature(self) -> tuple[int, ...] | None:
-        """文件身份与状态。写入都经原子替换，每次换成新文件（新 inode、新 ctime），
-        时间戳精度粗的文件系统上也能分辨出另一个对象刚写过的同样大小的内容。"""
-        try:
-            stat = self._path.stat()
-        except FileNotFoundError:
-            return None
-        return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
 
     def _load_for_update(self) -> None:
         """修改前读取最新内容，并在保存成功前作废签名：改到一半抛异常时，
@@ -293,21 +266,13 @@ class Session:
         self._disk_signature = None
 
     def _load(self, strict: bool = False):
-        signature = self._stat_signature()
+        signature = file_signature(self._path)
         if signature is not None and signature == self._disk_signature:
             # 文件自上次读写后未被任何人改过，内存内容与文件一致。
             return
         self._disk_signature = None
         if signature is None:
-            self.messages = []
-            self.events = []
-            self.title = None
-            self.history_version = 0
-            self.prompt_tokens = 0
-            self.context_overhead_tokens = 0
-            self.completion_tokens = 0
-            self.total_tokens = 0
-            self.usage = dict.fromkeys(USAGE_KEYS, 0)
+            self._reset_state()
             return
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
@@ -340,10 +305,4 @@ class Session:
             logger.error(f"加载会话失败: {e}", exc_info=True)
             if strict:
                 raise
-            self.messages = []
-            self.events = []
-            self.title = None
-            self.history_version = 0
-            self.context_overhead_tokens = 0
-            self.usage = dict.fromkeys(USAGE_KEYS, 0)
-            self.prompt_tokens = self.completion_tokens = self.total_tokens = 0
+            self._reset_state()

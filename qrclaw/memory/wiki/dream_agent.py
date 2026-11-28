@@ -14,7 +14,7 @@ from typing import Callable
 
 from qrclaw.memory.context.message_codec import assistant_response_to_message, tool_result_to_message
 from qrclaw.logger import get_logger
-from qrclaw.memory.wiki.index import atomic_write
+from qrclaw.memory.fileio import atomic_write_json
 from qrclaw.tools import dream_tools
 from qrclaw.tools.registry import execute, get_schemas
 
@@ -67,7 +67,7 @@ def run_agent(*, llm, role: str, system_prompt: str, task: str, context: dream_t
                 messages.append(tool_result_to_message(call.id, result))
                 step["tools"].append({"name": call.name, "arguments": _arguments(call.arguments),
                                       "result": result if len(result) <= RECORD_LIMIT else result[:RECORD_LIMIT] + "…（已截断）"})
-            atomic_write(record_path, json.dumps(record, ensure_ascii=False, indent=2))
+            atomic_write_json(record_path, record)
             on_step(run)
         else:
             run.status, run.summary = "max_steps", f"达到 {max_steps} 步上限，没有完成。"
@@ -80,7 +80,7 @@ def run_agent(*, llm, role: str, system_prompt: str, task: str, context: dream_t
         dream_tools.set_context(None)
         run.changes = list(context.changes)
         record.update(status=run.status, summary=run.summary, error=run.error, usage=run.usage, changes=run.changes)
-        atomic_write(record_path, json.dumps(record, ensure_ascii=False, indent=2))
+        atomic_write_json(record_path, record)
     return run
 
 

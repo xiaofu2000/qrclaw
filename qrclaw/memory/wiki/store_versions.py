@@ -14,7 +14,7 @@ import shutil
 import uuid
 
 from qrclaw.logger import get_logger
-from qrclaw.memory.wiki.index import atomic_write
+from qrclaw.memory.fileio import atomic_write, atomic_write_json
 from qrclaw.memory.wiki.page import WikiPage
 
 logger = get_logger("qrclaw.memory.wiki.store_versions")
@@ -63,7 +63,7 @@ class WikiStoreVersions:
                     "page_count": len(pages), "pages": pages,
                     "baselines": {name: state["baselines"][name] for name in pages if name in state["baselines"]},
                     "redacted": []}
-            atomic_write(directory / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            atomic_write_json(directory / "meta.json", meta)
             self.memory.index.append_log("保存整库版本", version_id, f"{len(pages)} 个页面；{reason}")
             self._prune(keep_id=version_id)
             return self._summary(meta)
@@ -107,7 +107,7 @@ class WikiStoreVersions:
         meta = self._meta(version_id)
         restored: dict[str, WikiPage] = {}
         for path in sorted((self._dir(version_id) / "pages").glob("*.md")):
-            page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)
+            page = WikiPage.from_file(path)
             if page is not None:
                 restored[page.name] = page
         when = meta["created_at"][:16].replace("T", " ")
@@ -196,5 +196,5 @@ class WikiStoreVersions:
                 meta.setdefault("redacted", []).append(name)
                 count += 1
             meta["page_count"] = len(meta["pages"])
-            atomic_write(directory / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            atomic_write_json(directory / "meta.json", meta)
         return count
