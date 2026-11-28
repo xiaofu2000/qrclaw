@@ -142,3 +142,20 @@ def test_compat_constant_declarations_match_values():
     values = config._compat_constants(config.settings)
     assert declared == set(values)
     assert all(getattr(config, name) == value for name, value in values.items())
+
+
+def test_set_config_never_mutates_default_config(temp_dir, monkeypatch):
+    """配置文件缺失或缺少某段时 set_config 写的是副本，内存里的默认配置保持原样。"""
+    import copy
+    defaults = copy.deepcopy(config_manager.DEFAULT_CONFIG)
+    monkeypatch.setattr(config_manager, "CONFIG_FILE", temp_dir / "missing" / "config.yaml")
+    config_manager.CONFIG_FILE.parent.mkdir()
+    config_manager.set_config("llm.model", "被改过的模型")
+    assert config_manager.DEFAULT_CONFIG == defaults
+
+    partial = temp_dir / "partial.yaml"
+    partial.write_text("agent:\n  name: 测试\n", encoding="utf-8")
+    monkeypatch.setattr(config_manager, "CONFIG_FILE", partial)
+    config_manager.set_config("llm.max_tokens", 1)
+    assert config_manager.DEFAULT_CONFIG == defaults
+    assert config_manager.get("llm.max_tokens") == 1

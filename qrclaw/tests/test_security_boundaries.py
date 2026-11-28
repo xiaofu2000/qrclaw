@@ -209,3 +209,27 @@ def test_patch_checks_move_destination_before_other_writes(temp_dir, monkeypatch
     assert source.read_text(encoding="utf-8") == "original"
     assert not (safe / "added.txt").exists()
     assert not (sensitive / "moved.txt").exists()
+
+
+def test_web_tools_accept_urls_without_scheme_but_still_block_private_hosts(monkeypatch):
+    """没写协议头的公网地址先补 https:// 再做 SSRF 检查，能正常抓取；内网地址照样拦截。"""
+    import socket
+    from qrclaw.tools import web
+
+    def fake_resolve(host, *_args, **_kwargs):
+        ip = "127.0.0.1" if host == "localhost.internal-test" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+
+    fetched = []
+    monkeypatch.setattr(web.socket, "getaddrinfo", fake_resolve)
+    monkeypatch.setattr(web, "_has_api_key", lambda _name: False)
+    monkeypatch.setattr(web, "_fetch_with_jina_sync", lambda url: fetched.append(url) or "正文")
+
+    assert web._multi_backend_fetch_sync("docs.example.com/guide") == "正文"
+    assert fetched == ["https://docs.example.com/guide"]
+    assert web.web_extract(["docs.example.com/a"], use_compression=False).count("正文") == 1
+    assert web._SSRF_BLOCKED_MESSAGE in web._multi_backend_fetch_sync("localhost.internal-test/admin")
+    assert web._SSRF_BLOCKED_MESSAGE in web.web_extract(["localhost.internal-test"], use_compression=False)
+    assert web._SSRF_BLOCKED_MESSAGE in web.web_crawl("localhost.internal-test")
+    # 可抓取的地址会进入后端选择；无 Key 时给出后端不可用的提示，而不是 SSRF 拦截
+    assert "所有后端均不可用" in web.web_crawl("docs.example.com")

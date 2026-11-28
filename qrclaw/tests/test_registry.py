@@ -243,3 +243,15 @@ def test_lint_wiki_tool_matches_web_lint(tmp_path, monkeypatch):
         assert llm.structured.call_count == 3
     finally:
         wiki.repair_worker.close()
+
+
+def test_agent_whitelists_only_name_registered_tools():
+    """白名单里的名字都必须是真实注册的工具，写错名字会让对应 Agent 悄悄拿不到工具。"""
+    import qrclaw.tools  # noqa: F401  触发全部内置工具注册
+    from qrclaw.tools.registry import _AGENT_TOOL_WHITELIST, AgentType
+
+    for agent_type, names in _AGENT_TOOL_WHITELIST.items():
+        missing = [name for name in names or [] if name not in _tools]
+        assert not missing, f"{agent_type} 白名单含未注册的工具: {missing}"
+    sub_tools = {schema["function"]["name"] for schema in get_schemas(AgentType.SUB)}
+    assert {"patch", "web_extract"} <= sub_tools

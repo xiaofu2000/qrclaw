@@ -124,6 +124,13 @@ def _resolve_task(task_id: str | None) -> str | None:
     return f"session:{session.session_id}" if session is not None else task_id
 
 
+def _history_version() -> int | None:
+    """当前会话的历史版本；压缩或删改消息后会变，此前读到的内容已不在模型上下文里。"""
+    from qrclaw.run_context import get_session
+    session = get_session()
+    return getattr(session, "history_version", None) if session is not None else None
+
+
 def _get_task_tracker(task_id: str = "default") -> dict:
     task_id = _resolve_task(task_id)
     with _read_tracker_lock:
@@ -410,13 +417,15 @@ def read_file(path: str, offset: int = _DEFAULT_OFFSET, limit: int = _DEFAULT_LI
         dedup_key = (resolved_str, offset, limit)
         task_data = _get_task_tracker(task_id)
 
+        history_version = _history_version()
         with _read_tracker_lock:
-            cached_mtime = task_data.get("dedup", {}).get(dedup_key)
+            cached = task_data.get("dedup", {}).get(dedup_key)
 
+        # 文件未改、且模型上下文里仍有上次读到的内容时才返回「未变更」。
         dedup_hit = False
-        if cached_mtime is not None:
+        if cached is not None and cached[1] == history_version:
             try:
-                if os.path.getmtime(resolved_str) == cached_mtime:
+                if os.path.getmtime(resolved_str) == cached[0]:
                     dedup_hit = True
             except OSError:
                 pass
@@ -473,7 +482,7 @@ def read_file(path: str, offset: int = _DEFAULT_OFFSET, limit: int = _DEFAULT_LI
         with _read_tracker_lock:
             try:
                 mtime_now = os.path.getmtime(resolved_str)
-                task_data.setdefault("dedup", {})[dedup_key] = mtime_now
+                task_data.setdefault("dedup", {})[dedup_key] = (mtime_now, history_version)
                 task_data.setdefault("read_timestamps", {})[resolved_str] = mtime_now
             except OSError:
                 pass

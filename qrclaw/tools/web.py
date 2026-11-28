@@ -349,10 +349,10 @@ def _tavily_post(endpoint: str, payload: dict, timeout: int) -> requests.Respons
 
 def _multi_backend_fetch_sync(url: str) -> str:
     """同步多后端获取网页正文，优先级：Firecrawl > Tavily > Exa > Jina。"""
+    # 先补协议头再检查：没有协议头时 urlparse 取不到 hostname，会被误判为不安全。
+    url = _with_scheme(url)
     if not _is_safe_url(url):
         return f"[{_SSRF_BLOCKED_MESSAGE}]"
-
-    url = _with_scheme(url)
 
     # Firecrawl
     if _has_api_key("FIRECRAWL_API_KEY"):
@@ -500,10 +500,11 @@ def web_extract(urls: list, use_compression: bool = True) -> str:
 
     def _fetch_one(url: str) -> dict:
         try:
-            if not _is_safe_url(url):
+            full_url = _with_scheme(url)
+            if not _is_safe_url(full_url):
                 return {"url": url, "error": _SSRF_BLOCKED_MESSAGE, "content": ""}
 
-            url = _with_scheme(url)
+            url = full_url
             content = _multi_backend_fetch_sync(url)
             if not content or content.startswith("[无法获取"):
                 return {"url": url, "error": content, "content": ""}
@@ -599,10 +600,10 @@ def web_crawl(url: str, instructions: str = "", max_pages: int = 10, use_compres
     """爬取站点多个页面，并发 LLM 压缩后返回结构化结果。"""
     logger.debug(f"爬取站点: {url}, max_pages={max_pages}")
 
+    # 先补协议头再检查：没有协议头时 urlparse 取不到 hostname，会被误判为不安全。
+    url = _with_scheme(url)
     if not _is_safe_url(url):
         return f"[{_SSRF_BLOCKED_MESSAGE}]"
-
-    url = _with_scheme(url)
     max_pages = min(max_pages, 20)
     pages: list[dict] = []
 

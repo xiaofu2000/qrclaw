@@ -9,6 +9,7 @@
 - logs/            日志文件
 """
 
+import copy
 import yaml
 from typing import Any
 from qrclaw.home import qrclaw_home
@@ -141,8 +142,8 @@ def _write_config(config: dict):
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
-    """深度合并两个字典"""
-    result = base.copy()
+    """深度合并两个字典，返回全新的副本：之后修改结果不会影响 base（例如 DEFAULT_CONFIG）。"""
+    result = copy.deepcopy(base)
     for key, value in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = _deep_merge(result[key], value)
@@ -189,7 +190,7 @@ def read_config_file() -> dict:
 def get_config() -> dict:
     """获取完整配置字典"""
     if not CONFIG_FILE.exists():
-        return DEFAULT_CONFIG.copy()
+        return copy.deepcopy(DEFAULT_CONFIG)
     return _deep_merge(DEFAULT_CONFIG, _load_yaml())
 
 
