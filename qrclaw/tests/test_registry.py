@@ -216,3 +216,30 @@ class TestExecution:
         
         # 应该捕获异常并返回错误信息
         assert "错误" in result or "校验失败" in result
+
+def test_lint_wiki_tool_matches_web_lint(tmp_path, monkeypatch):
+    """lint_wiki 工具直接调用记忆层，输出必须与 Web 的 Wiki 检查接口一致（含语义检查）。"""
+    from unittest.mock import MagicMock
+    from qrclaw.memory.wiki import WikiMemory
+    from qrclaw.server.wiki_service import WikiService
+    from qrclaw.tools import wiki_tools
+
+    wiki = WikiMemory.for_workspace(tmp_path / "memory")
+    monkeypatch.setattr(wiki.repair_worker, "resume", lambda: None)
+    try:
+        wiki.save_page("关联页", "配置约束")
+        wiki.save_page("主页面", "[[关联页#章节|别名]] 内容 [[不存在的页面]]")
+        (wiki.pages_dir / "坏页面.md").write_text("---\nstatus: 无效\n---\n正文", encoding="utf-8")
+        monkeypatch.setattr(wiki_tools, "_get_wiki_memory", lambda: wiki)
+        llm = MagicMock()
+        llm.structured.side_effect = lambda **kw: kw["response_model"](
+            issues=[{"page_name": "主页面", "detail": "疑似冲突"}, {"page_name": "编造页面", "detail": "无依据"}])
+        monkeypatch.setattr("qrclaw.llm_service.get_llm_service", lambda: llm)
+        for semantic in (False, True):
+            expected = WikiService(wiki.memory_dir).lint(semantic)
+            assert json.loads(wiki_tools.lint_wiki(semantic)) == expected
+            assert json.loads(execute("lint_wiki", json.dumps({"semantic": semantic}))) == expected
+        assert {i["issue_type"] for i in expected["issues"]} >= {"broken_link", "metadata", "source", "contradiction"}
+        assert llm.structured.call_count == 3
+    finally:
+        wiki.repair_worker.close()

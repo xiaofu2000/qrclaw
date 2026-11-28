@@ -18,8 +18,8 @@ class UseSkillArgs(BaseModel):
     args: dict = Field(default_factory=dict, description="技能参数，根据技能定义传入")
 
 
-def get_skill_registry() -> SkillRegistry:
-    """获取当前 agent 的 Skill Registry（从 agent 的 workspace 加载）"""
+def _load_skill_registry() -> SkillRegistry:
+    """加载当前 agent 的技能（从 agent 的 workspace 读取；与全局单例 qrclaw.skills.get_skill_registry 不同）"""
     from qrclaw.run_context import get_session
     from qrclaw.workspace import Workspace
     session = get_session()
@@ -54,7 +54,7 @@ def use_skill(skill_name: str, args: dict = None) -> str:
     logger.debug(f"使用技能: {skill_name}, 参数: {args}")
 
     # 获取技能注册表
-    registry = get_skill_registry()
+    registry = _load_skill_registry()
 
     # 检查技能是否存在
     if not registry.has_skill(skill_name):

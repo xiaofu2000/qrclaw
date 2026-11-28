@@ -89,6 +89,12 @@ def _save(page: WikiPage, action: str) -> None:
     context.changes.append({"action": action, "page": page.name})
 
 
+def _read_pages() -> list[WikiPage]:
+    """副本里所有能解析的页面，按文件名排序。"""
+    return [page for path in sorted(_context().pages_dir.glob("*.md"))
+            if (page := WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)) is not None]
+
+
 def _clean_list(values: list[str] | None) -> list[str]:
     return list(dict.fromkeys(v.strip() for v in values or [] if v and v.strip()))
 
@@ -147,10 +153,7 @@ class TranscriptArgs(BaseModel):
 @_tool
 def memory_list() -> str:
     items = []
-    for path in sorted(_context().pages_dir.glob("*.md")):
-        page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)
-        if page is None:
-            continue
+    for page in _read_pages():
         merged = MERGED_PATTERN.match(page.content.strip())
         items.append({"name": page.name, "description": page.description, "tags": page.tags, "related": page.related,
                       "chars": len(page.content), **({"merged_into": merged.group(1)} if merged else {})})
@@ -173,8 +176,7 @@ def memory_read(name: str, offset: int = 0, limit: int = 200) -> str:
 @_tool
 def memory_search(query: str, limit: int = 10) -> str:
     from qrclaw.memory.wiki.wiki_memory import WikiMemory
-    pages = [page for path in sorted(_context().pages_dir.glob("*.md"))
-             if (page := WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)) is not None]
+    pages = _read_pages()
     # 和记忆库检索用同一套中英混合 BM25 排序，多个关键词也能找到，按相关度排。
     hits = []
     for entry in rank_documents(query, pages, WikiMemory._page_search_fields, limit=limit):

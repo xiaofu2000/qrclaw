@@ -33,15 +33,11 @@ def wait_agents(agent_ids: list[str] = None) -> str:
         str: 所有子 agent 的执行结果汇总
     """
     check_cancelled()
-    from qrclaw.tools.spawn_agent import get_task_pool, get_task_pool_lock
-    from qrclaw.run_context import get_session, get_workspace
-    from qrclaw.workspace import Workspace
+    from qrclaw.tools.spawn_agent import current_parent, get_task_pool, get_task_pool_lock
 
     task_pool = get_task_pool()
     lock = get_task_pool_lock()
-    session = get_session()
-    parent_id = session.session_id if session else ""
-    workspace_id = str((get_workspace() or Workspace("default")).sessions_dir.resolve())
+    _, _, workspace_id, parent_id = current_parent()
 
     with lock:
         own_tasks = {agent_id: task for (root, owner, agent_id), task in task_pool.items()

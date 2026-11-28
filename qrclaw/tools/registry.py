@@ -101,23 +101,10 @@ def _build_schema(name: str, description: str, args_model: Type[BaseModel]) -> d
     resolved = _resolve_refs(pydantic_schema, defs)
     properties = dict(resolved.get("properties", {}))
 
-    # 无参数工具：给一个空 parameters，兼容 MiniMax 等要求 parameters 必填的 API
-    if not properties:
-        return {
-            "type": "function",
-            "function": {
-                "name": name,
-                "description": description,
-                "parameters": {"type": "object", "properties": {}},
-            },
-        }
-
+    # 无参数工具也给出空 parameters，兼容 MiniMax 等要求 parameters 必填的 API
+    parameters: dict = {"type": "object", "properties": properties}
     required = pydantic_schema.get("required", [])
-    parameters: dict = {
-        "type": "object",
-        "properties": properties,
-    }
-    if required:
+    if properties and required:
         parameters["required"] = required
 
     return {
