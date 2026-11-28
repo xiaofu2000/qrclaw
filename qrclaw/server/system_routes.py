@@ -85,6 +85,8 @@ def _serialize_config() -> dict[str, Any]:
             "min_turns": s.memory.min_turns,
             "idle_seconds": s.memory.idle_seconds,
             "cooldown_seconds": s.memory.cooldown_seconds,
+            "dream_schedule_enabled": s.memory.dream_schedule_enabled,
+            "dream_schedule_time": s.memory.dream_schedule_time,
         },
         "search": {
             "has_tavily_api_key": has_tavily,

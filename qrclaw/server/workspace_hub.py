@@ -17,6 +17,7 @@ from qrclaw.workspace import Workspace, is_valid_agent_id
 
 from .errors import install_error_handlers
 from .routes import build_router
+from .scheduler import heartbeat_running, start_scheduler, stop_scheduler
 from .session_service import SessionService
 
 logger = get_logger("qrclaw.server.workspace_hub")
@@ -77,7 +78,7 @@ class WorkspaceHub:
         return runtime
 
     def _recover_runtime(self, runtime: _WorkspaceRuntime) -> None:
-        """为工作空间恢复持久化的会话变更、待提取记忆批次与 Wiki 修复队列。"""
+        """为工作空间恢复持久化的会话变更、待提取记忆批次与 Wiki 修复队列，并启动定时任务。"""
         if runtime.recovered:
             return
         from qrclaw.agent import resume_memory_extractions
@@ -91,16 +92,18 @@ class WorkspaceHub:
         wiki.dreams.recover()
         wiki.repair_worker.closed = False
         wiki.repair_worker.resume()
+        start_scheduler(ws)  # 心跳与定时整理记忆
         runtime.recovered = True
         logger.info("工作空间运行时已就绪: %s (%s)", ws.agent_id, ws.root)
 
     def _stop_runtime(self, runtime: _WorkspaceRuntime, *, clear_wiki_cache: bool = False) -> None:
-        """停止工作空间的后台记忆提取、Wiki 修复与记忆做梦线程。"""
+        """停止工作空间的定时任务、后台记忆提取、Wiki 修复与记忆做梦线程。"""
         from qrclaw.agent import stop_memory_extractions
         from qrclaw.memory.wiki import WikiMemory
         import qrclaw.memory.wiki.wiki_memory as wiki_memory_mod
 
         ws = runtime.workspace
+        stop_scheduler(ws)
         if runtime.recovered:
             try:
                 stop_memory_extractions(ws)
@@ -193,11 +196,13 @@ class WorkspaceHub:
             return runtime.workspace
 
     def has_active_runs(self, agent_id: str) -> bool:
-        """检查指定工作空间是否仍有排队中、运行中、后台子 Agent 或记忆做梦任务。"""
+        """检查指定工作空间是否仍有排队中、运行中、后台子 Agent、心跳或记忆做梦任务。"""
         with self._lock:
             runtime = self._runtimes.get(agent_id)
         if runtime is None:
             return False
+        if heartbeat_running(runtime.workspace):
+            return True
         try:
             from qrclaw.memory.wiki import WikiMemory
             if WikiMemory.for_workspace(runtime.workspace.memory_dir).dreams.active() is not None:

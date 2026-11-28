@@ -307,3 +307,21 @@ def test_system_endpoints_enforce_local_access_security(isolated_system_env):
     with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as local:
         assert local.get("/v1/system/config", headers={"Host": "evil.example"}).status_code == 403
         assert local.patch("/v1/system/config", json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+def test_config_dream_schedule_fields_read_and_write(isolated_system_env):
+    """定时整理记忆的开关和时间在 memory 段读写；时间必须是 HH:MM，保存时补齐成两位小时。"""
+    with TestClient(create_app(), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        memory = client.get("/v1/system/config").json()["memory"]
+        assert memory["dream_schedule_enabled"] is False and memory["dream_schedule_time"] == "03:00"
+
+        res = client.patch("/v1/system/config", json={"memory": {"dream_schedule_enabled": True, "dream_schedule_time": "4:30"}})
+        assert res.status_code == 200, res.text
+        assert res.json()["memory"]["dream_schedule_enabled"] is True
+        assert res.json()["memory"]["dream_schedule_time"] == "04:30"
+        assert config_module.settings.memory.dream_schedule_time == "04:30"
+
+        for bad in ("25:00", "3点", "12:7"):
+            res = client.patch("/v1/system/config", json={"memory": {"dream_schedule_time": bad}})
+            assert res.status_code == 400 and "HH:MM" in res.json()["detail"]
+        assert client.get("/v1/system/config").json()["memory"]["dream_schedule_time"] == "04:30"

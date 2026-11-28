@@ -55,7 +55,7 @@ def main() -> None:
     set_spawn_console(console)  # 注入 console，子 agent 完成时直接打印
     from qrclaw.agent import run
     from qrclaw.memory.context.session import Session
-    from qrclaw.heartbeat import get_default_heartbeat_content, execute_heartbeat_tasks
+    from qrclaw.heartbeat import ensure_heartbeat_file, execute_heartbeat_tasks
 
     # 3. 创建 Session（路径由 workspace 决定）
     from qrclaw.server.session_service import SessionService
@@ -70,8 +70,7 @@ def main() -> None:
     setup_workspace_logger(session.session_id, workspace)
 
     # 5. 初始化 HEARTBEAT.md（如果不存在）
-    if not workspace.heartbeat_file.exists():
-        workspace.heartbeat_file.write_text(get_default_heartbeat_content(), encoding="utf-8")
+    if ensure_heartbeat_file(workspace):
         console.print("[dim]已创建默认心跳任务配置: HEARTBEAT.md[/dim]\n")
 
     # 6. 启动心跳（可选）

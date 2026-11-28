@@ -26,6 +26,7 @@ import uuid
 
 from filelock import FileLock, Timeout
 
+from qrclaw.cancellation import get_session_token
 from qrclaw.logger import get_logger
 from qrclaw.memory.wiki.dream_agent import DreamCanceled, run_agent
 from qrclaw.memory.wiki.dream_prompts import ANALYZER_SYSTEM, ORGANIZER_SYSTEM, analyzer_task, organizer_task
@@ -39,6 +40,8 @@ logger = get_logger("qrclaw.memory.wiki.dream")
 DREAM_ID = re.compile(r"^drm_\d{8}_\d{6}_[0-9a-f]{6}$")
 AGENT_NAME = re.compile(r"^(analyzer-\d{2}|organizer)$")
 ACTIVE = ("pending", "running")
+# 谁发起的这次整理：界面手动、每天定时、在对话里让主 Agent 发起。
+TRIGGERS = ("manual", "schedule", "chat")
 # Agent 运行结果 → 任务里记录的状态：步数用完也算跑完，其余异常都算失败。
 RUN_STATUS = {"done": "done", "max_steps": "done", "canceled": "canceled"}
 
@@ -79,7 +82,9 @@ class WikiDreams:
         path = self._dir(dream_id) / "dream.json"
         if not path.exists():
             raise FileNotFoundError("没有这次记忆整理")
-        return json.loads(path.read_text(encoding="utf-8"))
+        dream = json.loads(path.read_text(encoding="utf-8"))
+        dream.setdefault("trigger", "manual")  # 旧版本的记录没有这个字段，都是手动发起的
+        return dream
 
     def _save(self, dream: dict) -> None:
         atomic_write_json(self._dir(dream["id"]) / "dream.json", dream)
@@ -109,7 +114,8 @@ class WikiDreams:
                 continue
             result.append({key: dream.get(key) for key in ("id", "status", "stage", "instructions", "created_at", "ended_at",
                                                            "applied_at", "archived_at", "usage", "error")}
-                          | {"session_count": len(dream.get("sessions", [])), "check": dream.get("check")})
+                          | {"session_count": len(dream.get("sessions", [])), "check": dream.get("check"),
+                             "trigger": dream.get("trigger") or "manual"})
         return sorted(result, key=lambda item: item["created_at"], reverse=True)
 
     def active(self) -> dict | None:
@@ -119,7 +125,10 @@ class WikiDreams:
     # ── 挑会话 ────────────────────────────────────────────────────────────────
 
     def candidates(self) -> list[dict]:
-        """候选主会话，新的在前；默认勾选上次整理以来有更新的会话，没整理过就取最近几天，最多 dream_max_sessions 个。"""
+        """候选主会话，新的在前；默认勾选上次整理以来有更新的会话，没整理过就取最近几天，最多 dream_max_sessions 个。
+
+        正在运行（排队或执行中）的会话不算候选：它的内容还在变，等聊完再整理。
+        """
         applied = [d for d in self.list(include_archived=True) if d.get("applied_at")]
         since = (datetime.fromisoformat(max(d["created_at"] for d in applied)) if applied
                  else datetime.now() - timedelta(days=self.settings.dream_recent_days))
@@ -127,7 +136,7 @@ class WikiDreams:
         if not self.sessions_dir.exists():
             return items
         for path in self.sessions_dir.glob("*.json"):
-            if path.stem.startswith("sub-"):
+            if path.stem.startswith("sub-") or get_session_token(self.sessions_dir, path.stem) is not None:
                 continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -152,8 +161,11 @@ class WikiDreams:
 
     # ── 发起 ──────────────────────────────────────────────────────────────────
 
-    def start(self, session_ids: list[str] | None = None, instructions: str = "", *, background: bool = True) -> dict:
-        """发起一次记忆整理；同一工作空间同时只能有一次在跑。"""
+    def start(self, session_ids: list[str] | None = None, instructions: str = "", *, background: bool = True,
+              trigger: str = "manual") -> dict:
+        """发起一次记忆整理；同一工作空间同时只能有一次在跑。trigger 记下是谁发起的（见 TRIGGERS）。"""
+        if trigger not in TRIGGERS:
+            raise ValueError(f"未知的发起方式：{trigger}")
         with self._lock:
             if self.active():
                 raise RuntimeError("已有一次记忆整理正在进行")
@@ -170,7 +182,8 @@ class WikiDreams:
                 raise ValueError(f"找不到会话：{', '.join(unknown)}")
             dream_id = f"drm_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:6]}"
             self._dir(dream_id).mkdir(parents=True)
-            dream = {"id": dream_id, "status": "pending", "stage": "prepare", "instructions": instructions.strip()[:4000],
+            dream = {"id": dream_id, "status": "pending", "stage": "prepare", "trigger": trigger,
+                     "instructions": instructions.strip()[:4000],
                      "base_revisions": {}, "deleted_pages": [],
                      "sessions": [{"id": item, "title": candidates[item]["title"], "status": "pending", "steps": 0,
                                    "summary": "", "error": None} for item in session_ids],
