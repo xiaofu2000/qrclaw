@@ -44,24 +44,6 @@ class Workspace:
         self.skills_dir.mkdir(parents=True, exist_ok=True)
         self.memory_dir.mkdir(parents=True, exist_ok=True)
 
-    def sub_agent(self, sub_id: str) -> "Workspace":
-        """
-        创建子 agent 工作空间
-        
-        子 agent 共享父 agent 的工作目录，agent_id 用于标识和日志区分。
-        这与 sub-agents/ 目录下的持久化子 agent 不同，这里的子 agent
-        是轻量级的、一次性的任务执行器。
-        
-        Args:
-            sub_id: 子 agent 标识符（如 "heartbeat", "memory-extraction"）
-            
-        Returns:
-            Workspace: 新建的工作空间（共享 root）
-        """
-        # agent_id 格式：{parent_id}-{sub_id}
-        new_agent_id = f"{self.agent_id}-{sub_id}"
-        return Workspace(agent_id=new_agent_id, _root=self.root)
-
 
 def list_agents() -> list[str]:
     """列出所有顶级 agent ID"""
