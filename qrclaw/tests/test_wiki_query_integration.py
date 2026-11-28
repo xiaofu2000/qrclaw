@@ -200,7 +200,7 @@ class TestWikiQueryIntegration:
         from qrclaw.graph.nodes.router import _query_wiki_context
 
         # Mock get_workspace（在 qrclaw.agent 模块中）
-        with patch('qrclaw.agent.get_workspace') as mock_get_ws:
+        with patch('qrclaw.run_context.get_workspace') as mock_get_ws:
             mock_get_ws.return_value = mock_workspace
 
             wiki_context = _query_wiki_context(

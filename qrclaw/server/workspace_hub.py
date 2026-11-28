@@ -98,12 +98,12 @@ class WorkspaceHub:
         """为工作空间恢复持久化的会话变更、待提取记忆批次与 Wiki 修复队列。"""
         if runtime.recovered:
             return
-        from qrclaw.agent import _runner
+        from qrclaw.agent import resume_memory_extractions
         from qrclaw.memory.wiki import WikiMemory
 
         ws = runtime.workspace
         SessionService(ws).recover_session_changes()
-        _runner.react_loop.resume_memory_extractions(ws)
+        resume_memory_extractions(ws)
         wiki = WikiMemory.for_workspace(ws.memory_dir)
         wiki.rebuild_index()
         wiki.dreams.recover()
@@ -114,7 +114,7 @@ class WorkspaceHub:
 
     def _stop_runtime(self, runtime: _WorkspaceRuntime, *, clear_wiki_cache: bool = False) -> None:
         """停止工作空间的后台记忆提取、Wiki 修复与记忆做梦线程。"""
-        from qrclaw.agent import _runner
+        from qrclaw.agent import stop_memory_extractions
         from qrclaw.memory import wiki as wiki_pkg
         from qrclaw.memory.wiki import WikiMemory
         import qrclaw.memory.wiki.wiki_memory as wiki_memory_mod
@@ -122,7 +122,7 @@ class WorkspaceHub:
         ws = runtime.workspace
         if runtime.recovered:
             try:
-                _runner.react_loop.stop_memory_extractions(ws)
+                stop_memory_extractions(ws)
             except Exception as exc:
                 logger.warning("停止记忆提取失败 (%s): %s", ws.agent_id, exc)
             try:

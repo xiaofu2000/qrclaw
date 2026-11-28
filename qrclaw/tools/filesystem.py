@@ -118,7 +118,7 @@ def _resolve_task(task_id: str | None) -> str | None:
     一个会话读过的文件在另一个会话里只返回「未变更」而看不到内容。"""
     if task_id != "default":
         return task_id
-    from qrclaw.agent import get_session
+    from qrclaw.run_context import get_session
     session = get_session()
     return f"session:{session.session_id}" if session is not None else task_id
 
@@ -243,7 +243,7 @@ def _resolve_path(path: str) -> Path:
     """
     解析文件路径。沙箱模式下将 /workspace/... 映射到主机 workspace 目录。
     """
-    from qrclaw.agent import get_workspace
+    from qrclaw.run_context import get_workspace
     from qrclaw.sandbox import is_sandbox_enabled
     ws = get_workspace()
     if ws and is_sandbox_enabled(ws.sandbox_policy_agent_id):

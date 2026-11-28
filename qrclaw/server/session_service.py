@@ -39,9 +39,9 @@ class SessionService:
     def delete_session(self, session_id: str) -> bool:
         """删除父会话时一并清理其隐藏的子任务会话。"""
         parent = self.get_session(session_id)
-        from qrclaw.agent import _runner
+        from qrclaw.agent import stop_memory_extractions
         from qrclaw.memory.wiki.extraction import ExtractionIndexer
-        _runner.react_loop.stop_memory_extractions(self.workspace, session_id)
+        stop_memory_extractions(self.workspace, session_id)
         indexer = ExtractionIndexer(self.workspace.memory_dir, session_id)
         with indexer.lock:
             def before_delete():
@@ -59,9 +59,9 @@ class SessionService:
 
     def rewrite_latest_user_turn(self, session: Session, message_id: str, content: str | None) -> None:
         """重写最后一轮消息，并清理被移除的子 Agent 会话。"""
-        from qrclaw.agent import _runner
+        from qrclaw.agent import get_memory_integration
         self.recover_session_changes(session.session_id)
-        integration = _runner.react_loop._get_memory_integration(self.workspace, session)
+        integration = get_memory_integration(self.workspace, session)
         # 与后台页面保存共用短锁，避免来源校验与消息删改之间出现空隙。
         with integration.extractor.indexer.lock:
             session.rewrite_latest_user_turn(message_id, content,
@@ -79,7 +79,7 @@ class SessionService:
 
     def recover_session_changes(self, session_id: str | None = None) -> None:
         """续接删改及来源进度；文件已另行变化时明确报错，禁止覆盖新聊天。"""
-        from qrclaw.agent import _runner
+        from qrclaw.agent import get_memory_integration
         from qrclaw.memory.wiki import WikiMemory
         from qrclaw.memory.wiki.extraction import ExtractionIndexer
         from qrclaw.memory.wiki.index import atomic_write
@@ -91,7 +91,7 @@ class SessionService:
                 continue
             session = Session(self.workspace.sessions_dir, current_id)
             replacement = change["replacement"]
-            integration = _runner.react_loop._get_memory_integration(self.workspace, session) if replacement is not None else None
+            integration = get_memory_integration(self.workspace, session) if replacement is not None else None
             indexer = integration.extractor.indexer if integration is not None else ExtractionIndexer(self.workspace.memory_dir, current_id)
             with indexer.lock:
                 with wiki._lock:

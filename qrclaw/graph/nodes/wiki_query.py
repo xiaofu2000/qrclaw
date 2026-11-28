@@ -113,7 +113,7 @@ class WikiQueryNode:
             if self.memory_dir:
                 self._wiki = WikiMemory.for_workspace(self.memory_dir)
             else:
-                from qrclaw.agent import get_workspace
+                from qrclaw.run_context import get_workspace
                 from qrclaw.workspace import Workspace
 
                 workspace = get_workspace() or Workspace("default")

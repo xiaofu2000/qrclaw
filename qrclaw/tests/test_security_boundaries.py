@@ -5,7 +5,9 @@ from threading import Thread
 
 import pytest
 
-from qrclaw.agent import get_extractor, get_session, get_workspace, register_extractor, run_sub_agent, set_session, set_workspace
+from qrclaw.run_context import get_extractor, get_session, get_workspace, register_extractor, set_session, set_workspace
+
+from qrclaw.agent import run_sub_agent
 from qrclaw.memory.context.session import Session
 from qrclaw.sandbox import ContainerError, MountConfig, SandboxConfig, sandbox_manager
 from qrclaw.tools import filesystem, shell, spawn_agent as spawn_tool
@@ -110,7 +112,7 @@ def test_sandbox_failure_does_not_run_command_on_host(temp_dir):
 def test_internal_step_uses_parent_sandbox_config(temp_dir):
     workspace = Workspace("step-1", _root=temp_dir, _sandbox_policy_agent_id="parent")
     config = SandboxConfig(enabled=True, network="none")
-    with patch("qrclaw.agent.get_workspace", return_value=workspace), \
+    with patch("qrclaw.run_context.get_workspace", return_value=workspace), \
          patch("qrclaw.sandbox.get_sandbox_config", return_value=config), \
          patch("qrclaw.sandbox.sandbox_manager.get_sandbox", return_value=None), \
          patch("qrclaw.sandbox.sandbox_manager.create_sandbox", side_effect=ContainerError("Docker 不可用")) as create:
@@ -122,7 +124,7 @@ def test_internal_step_uses_parent_sandbox_config(temp_dir):
 
 def test_missing_sandbox_policy_config_still_requires_container(temp_dir):
     workspace = Workspace("default", _root=temp_dir, _sandbox_policy_agent_id="restricted")
-    with patch("qrclaw.agent.get_workspace", return_value=workspace), \
+    with patch("qrclaw.run_context.get_workspace", return_value=workspace), \
          patch("qrclaw.sandbox.get_sandbox_config", return_value=None), \
          patch.object(sandbox_manager, "get_sandbox", return_value=None), \
          patch.object(sandbox_manager, "create_sandbox", side_effect=ContainerError("Docker 不可用")) as create, \
@@ -159,8 +161,8 @@ def test_explicit_sandbox_policy_does_not_add_child_mounts(temp_dir):
 
 def test_spawn_agent_inherits_restricted_parent_policy(temp_dir):
     workspace = Workspace("restricted", _root=temp_dir)
-    with patch("qrclaw.agent.is_sub_agent", return_value=False), \
-         patch("qrclaw.agent.get_workspace", return_value=workspace), \
+    with patch("qrclaw.run_context.is_sub_agent", return_value=False), \
+         patch("qrclaw.run_context.get_workspace", return_value=workspace), \
          patch("qrclaw.sandbox.is_sandbox_enabled", side_effect=lambda agent_id: agent_id == "restricted"), \
          patch("qrclaw.agent.run_sub_agent", return_value=("ok", None)) as run, \
          patch("qrclaw.tools.spawn_agent._task_pool", {}), \
@@ -178,7 +180,7 @@ def test_sandbox_file_access_stays_inside_workspace(temp_dir):
     outside.write_text("secret", encoding="utf-8")
     (root / "link.txt").symlink_to(outside)
 
-    with patch("qrclaw.agent.get_workspace", return_value=workspace), \
+    with patch("qrclaw.run_context.get_workspace", return_value=workspace), \
          patch("qrclaw.sandbox.is_sandbox_enabled", return_value=True):
         assert filesystem._resolve_path("/workspace/note.txt") == (root / "note.txt").resolve()
         for path in ("../outside.txt", "/etc/passwd", "/workspace/link.txt"):

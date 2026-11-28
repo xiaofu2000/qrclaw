@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import qrclaw.config as config_module
 from qrclaw import config_manager
-from qrclaw.agent import _cleanup_mcp
+from qrclaw.mcp_integration.runtime import cleanup_mcp
 from qrclaw.config import reload_settings
 from qrclaw.memory.context.prompt.cache import SystemPromptCache
 from qrclaw.memory.wiki import WikiMemory
@@ -46,7 +46,7 @@ def isolated_system_env(temp_dir, monkeypatch):
     try:
         yield temp_dir
     finally:
-        _cleanup_mcp()
+        cleanup_mcp()
         reload_settings()
 
 

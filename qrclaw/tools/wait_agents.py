@@ -34,7 +34,7 @@ def wait_agents(agent_ids: list[str] = None) -> str:
     """
     check_cancelled()
     from qrclaw.tools.spawn_agent import get_task_pool, get_task_pool_lock
-    from qrclaw.agent import get_session, get_workspace
+    from qrclaw.run_context import get_session, get_workspace
     from qrclaw.workspace import Workspace
 
     task_pool = get_task_pool()

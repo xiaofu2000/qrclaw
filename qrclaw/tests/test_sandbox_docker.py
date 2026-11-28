@@ -10,7 +10,9 @@ from uuid import uuid4
 
 import pytest
 
-from qrclaw.agent import run_sub_agent, set_workspace
+from qrclaw.run_context import set_workspace
+
+from qrclaw.agent import run_sub_agent
 from qrclaw.sandbox import SandboxConfig, sandbox_manager
 from qrclaw.sandbox.config import AgentConfig, config_manager
 from qrclaw.tools.shell import run_shell

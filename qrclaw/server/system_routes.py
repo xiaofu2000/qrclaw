@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import qrclaw.config as config_module
 from qrclaw import config_manager
-from qrclaw.agent import get_mcp_status, reconnect_mcp
+from qrclaw.mcp_integration.runtime import get_mcp_status, reconnect_mcp
 from qrclaw.config import Settings, _file_sections, active_env_overrides, load_settings, reload_settings
 from qrclaw.logger import get_logger
 from qrclaw.skills.registry import Skill, SkillRegistry

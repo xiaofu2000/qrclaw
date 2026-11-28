@@ -24,7 +24,7 @@ class RunShellArgs(BaseModel):
 def _get_current_agent_id() -> str:
     """获取当前 Agent ID，从 workspace 取，保证和沙箱配置的 agent_id 一致"""
     try:
-        from qrclaw.agent import get_workspace
+        from qrclaw.run_context import get_workspace
         ws = get_workspace()
         if ws:
             return ws.agent_id
@@ -36,7 +36,7 @@ def _get_current_agent_id() -> str:
 def _get_workspace_root() -> str:
     """获取工作空间路径"""
     try:
-        from qrclaw.agent import get_workspace
+        from qrclaw.run_context import get_workspace
         ws = get_workspace()
         if ws:
             return str(ws.root)
@@ -48,7 +48,7 @@ def _get_workspace_root() -> str:
 def _is_sandbox_enabled() -> bool:
     """检查是否启用沙箱"""
     from qrclaw.sandbox import is_sandbox_enabled
-    from qrclaw.agent import get_workspace
+    from qrclaw.run_context import get_workspace
     ws = get_workspace()
     return is_sandbox_enabled(ws.sandbox_policy_agent_id if ws else _get_current_agent_id())
 
@@ -56,7 +56,7 @@ def _is_sandbox_enabled() -> bool:
 def _exec_in_sandbox(command: str, cwd: str, timeout: int = 1800) -> str:
     """在沙箱中执行命令"""
     from qrclaw.sandbox import sandbox_manager, ContainerError, SandboxConfig, get_sandbox_config
-    from qrclaw.agent import get_workspace
+    from qrclaw.run_context import get_workspace
 
     agent_id = _get_current_agent_id()
     ws = get_workspace()

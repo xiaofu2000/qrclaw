@@ -20,7 +20,7 @@ class UseSkillArgs(BaseModel):
 
 def get_skill_registry() -> SkillRegistry:
     """获取当前 agent 的 Skill Registry（从 agent 的 workspace 加载）"""
-    from qrclaw.agent import get_session
+    from qrclaw.run_context import get_session
     from qrclaw.workspace import Workspace
     session = get_session()
     # 通过 session 路径反推 workspace（sessions_dir 的上两级是 agent root）

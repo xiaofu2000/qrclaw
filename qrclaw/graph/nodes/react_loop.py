@@ -261,7 +261,7 @@ class ReactLoopNode:
         # 仅主 agent 启用记忆提取
         memory_integration = self._get_memory_integration(workspace, session) if not is_sub_agent else None
         if memory_integration:
-            from qrclaw.agent import register_extractor
+            from qrclaw.run_context import register_extractor
             register_extractor(memory_integration.extractor)
 
         tools = get_schemas_for_sub_agent() if is_sub_agent else get_schemas()

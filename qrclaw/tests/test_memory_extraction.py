@@ -194,7 +194,7 @@ def test_failed_merge_preserves_page_and_queued_update(temp_dir, empty):
     assert node.flush_pending() == 0
     assert node.get_pending_count() == 1
     assert all((temp_dir / name).read_bytes() == value for name, value in original_files.items())
-    with patch("qrclaw.agent.get_extractor", return_value=node):
+    with patch("qrclaw.run_context.get_extractor", return_value=node):
         assert "错误" in write_wiki_page("更新偏好")
     assert wiki.get_page("用户偏好").content == "旧偏好"
     analyzer.consolidate.side_effect = None
@@ -280,7 +280,7 @@ def test_manual_write_reports_real_result(temp_dir):
     analyzer.analyze.return_value = _result()
     node = MemoryExtractionNode(WikiMemory(temp_dir), _config(), analyzer)
 
-    with patch("qrclaw.agent.get_extractor", return_value=node):
+    with patch("qrclaw.run_context.get_extractor", return_value=node):
         message = write_wiki_page("用户喜欢简洁回复")
 
     assert "已写入 1 个 Wiki 页面" in message

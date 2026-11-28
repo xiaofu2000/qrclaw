@@ -112,7 +112,8 @@ class SpawnAgentArgs(BaseModel):
 def spawn_agent(agent_id: str, task: str) -> str:
     """在后台线程启动子 agent"""
     check_cancelled()
-    from qrclaw.agent import get_session, get_workspace, run_sub_agent, is_sub_agent
+    from qrclaw.run_context import get_session, get_workspace, is_sub_agent
+    from qrclaw.agent import run_sub_agent
     from qrclaw.subagent_progress import prepare_sub_agent, record_sub_agent_end, sub_agent_snapshot
     from qrclaw.workspace import Workspace, is_valid_agent_id
     from qrclaw.sandbox import is_sandbox_enabled

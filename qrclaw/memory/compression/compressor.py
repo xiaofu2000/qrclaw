@@ -107,7 +107,7 @@ def summarize(session) -> bool:
         logger.warning("没有旧消息可压缩，跳过")
         return False
 
-    from qrclaw.agent import get_extractor, is_sub_agent
+    from qrclaw.run_context import get_extractor, is_sub_agent
     extractor = get_extractor()
     if (not is_sub_agent() and extractor is not None and extractor.session is not None
             and extractor.session._path == session._path):

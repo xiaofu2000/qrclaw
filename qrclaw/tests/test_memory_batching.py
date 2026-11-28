@@ -356,7 +356,7 @@ def test_compression_preserves_original_pending_body(tmp_path, virtual_time):
     session.add({"role": "tool", "content": "工具机密结果不进入记忆"})
     node = MemoryExtractionNode(WikiMemory(workspace.memory_dir), llm_analyzer=_analyzer(), session=session)
     original = list(session.messages)
-    with patch("qrclaw.agent.get_extractor", return_value=node), patch("qrclaw.agent.is_sub_agent", return_value=False), \
+    with patch("qrclaw.run_context.get_extractor", return_value=node), patch("qrclaw.run_context.is_sub_agent", return_value=False), \
          patch("qrclaw.memory.compression.compressor._pick_recent", return_value=(original[-3:], original[:-3])), \
          patch("qrclaw.llm_service.get_llm_service", return_value=SimpleNamespace(chat=lambda *_: SimpleNamespace(content="压缩后的概括"))):
         assert summarize(session)
@@ -546,7 +546,7 @@ def test_main_request_controls_memory_lifecycle(tmp_path, virtual_time, mcp_fail
         return "任务已完成"
 
     with patch.object(agent._runner, "run", side_effect=execute), \
-         patch.object(agent, "_init_mcp", side_effect=RuntimeError("MCP 初始化失败") if mcp_failure else None, return_value=False):
+         patch.object(agent, "init_mcp", side_effect=RuntimeError("MCP 初始化失败") if mcp_failure else None, return_value=False):
         if mcp_failure:
             with pytest.raises(RuntimeError, match="MCP 初始化失败"):
                 agent.run("执行任务", session, Console(file=StringIO()), workspace, plan_enabled=True)

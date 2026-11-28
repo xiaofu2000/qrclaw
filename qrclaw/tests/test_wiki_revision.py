@@ -74,7 +74,7 @@ def test_old_agent_request_cannot_restore_later_web_removal(wiki, tmp_path, monk
         assert integration.extractor.write_now("记住旧邮箱") == 0
         integration.extractor.session.add({"role": "assistant", "content": "旧邮箱的中间说明"})
         return "完成"
-    monkeypatch.setattr(agent, "_init_mcp", lambda: False)
+    monkeypatch.setattr(agent, "init_mcp", lambda: False)
     monkeypatch.setattr(agent._runner, "run", execute)
     try:
         if queued:
@@ -188,7 +188,7 @@ def test_persisted_chat_change_recovers_after_interruption(wiki, tmp_path, monke
     assert wiki.provenance.capture(session.messages, session.session_id, allow_renew=True) == []
     monkeypatch.setattr(wiki, "save_page", save)
     monkeypatch.setattr(wiki.provenance, "write", write)
-    agent._runner.react_loop.stop_memory_extractions(service.workspace)
+    agent.stop_memory_extractions(service.workspace)
     with TestClient(create_app(service.workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)):
         assert wiki.provenance.read()["session_changes"] == {}
         if action == "delete":
@@ -537,8 +537,8 @@ def test_message_edit_rebuilds_from_replacement_without_three_turn_gate(wiki, tm
     assert "端口9000" in evidence and "8765" not in evidence
     detail = WikiService(wiki.memory_dir).get_page(page.name)
     assert detail["sources"][0]["body"] == "端口9000"
-    from qrclaw.agent import _runner
-    _runner.react_loop.stop_memory_extractions(service.workspace, session.session_id)
+    from qrclaw.agent import stop_memory_extractions
+    stop_memory_extractions(service.workspace, session.session_id)
 
 
 def test_mixed_batch_after_manual_edit_uses_only_new_evidence(wiki, monkeypatch):

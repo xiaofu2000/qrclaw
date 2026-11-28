@@ -37,14 +37,14 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         """恢复已加载工作空间的持久化记忆批次与做梦状态，退出时统一停止后台线程并关闭常驻 MCP 连接。"""
-        from qrclaw.agent import _cleanup_mcp
+        from qrclaw.mcp_integration.runtime import cleanup_mcp
         hub.startup()
         try:
             yield
         finally:
             hub.shutdown()
             # MCP 连接随服务常驻，服务退出时断开；等待线程结束不阻塞事件循环。
-            await asyncio.to_thread(_cleanup_mcp)
+            await asyncio.to_thread(cleanup_mcp)
 
     app = FastAPI(title="QRClaw Local API", version="0.1.0", lifespan=lifespan)
     app.state.workspace_hub = hub

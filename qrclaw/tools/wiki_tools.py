@@ -19,7 +19,7 @@ def reset_wiki_reads() -> None:
 
 def _get_wiki_memory():
     """工具只访问当前工作空间，不能由模型指定目录。"""
-    from qrclaw.agent import get_workspace
+    from qrclaw.run_context import get_workspace
     from qrclaw.workspace import Workspace
     from qrclaw.memory.wiki import WikiMemory
     return WikiMemory.for_workspace((get_workspace() or Workspace("default")).memory_dir)
@@ -93,7 +93,7 @@ class LintWikiArgs(BaseModel):
 def write_wiki_page(content: str) -> str:
     """主动记忆立即执行，并同步维护索引和来源。"""
     try:
-        from qrclaw.agent import get_extractor
+        from qrclaw.run_context import get_extractor
         extractor = get_extractor()
         if extractor is None:
             return "错误：记忆节点未初始化，无法写入记忆。"

@@ -234,8 +234,8 @@ def build_router(workspace: Workspace) -> APIRouter:
                                     if message.get("role") == "user"), None)
                 if latest_user is None or latest_user.get("uuid") != request.edit_message_id:
                     raise HTTPException(status_code=409, detail="只能编辑最后一条用户消息，请刷新会话")
-            from qrclaw.agent import _runner
-            memory_integration = _runner.react_loop._get_memory_integration(workspace, session)
+            from qrclaw.agent import get_memory_integration
+            memory_integration = get_memory_integration(workspace, session)
             # 请求排队期间也有新活动，不能把等待执行误判成会话闲置。
             memory_integration.on_run_start()
             initial_user_uuid = next(
