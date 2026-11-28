@@ -201,8 +201,3 @@ BLOCKED_HOST_PATHS = [
     "/run/docker.sock",
 ]
 
-
-def validate_mount_path(host_path: str) -> bool:
-    """验证挂载路径是否安全"""
-    from .validator import validate_mount_path as validate
-    return validate(host_path)

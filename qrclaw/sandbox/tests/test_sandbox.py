@@ -11,11 +11,8 @@ from qrclaw.sandbox.config import (
     SandboxConfig,
     AgentConfig,
     BLOCKED_HOST_PATHS,
-    validate_mount_path,
 )
-from qrclaw.sandbox.validator import (
-    get_container_path,
-)
+from qrclaw.sandbox.validator import validate_mount_path
 
 
 class TestMountConfig:
@@ -115,29 +112,6 @@ class TestValidateMountPath:
         """测试禁止挂载 Docker socket"""
         with pytest.raises(ValueError, match="禁止挂载 Docker socket"):
             validate_mount_path("/var/run/docker.sock")
-
-
-class TestGetContainerPath:
-    """测试获取容器内路径"""
-    
-    def test_get_container_path(self):
-        """测试获取容器内路径"""
-        mounts = [
-            MountConfig(host="/host/workspace", container="/workspace", mode="rw"),
-            MountConfig(host="/host/data", container="/data", mode="ro"),
-        ]
-        
-        # 工作空间内的文件
-        container_path = get_container_path("/host/workspace/file.txt", mounts)
-        assert container_path == "/workspace/file.txt"
-        
-        # 数据目录内的文件
-        container_path = get_container_path("/host/data/subdir/file.txt", mounts)
-        assert container_path == "/data/subdir/file.txt"
-        
-        # 不在挂载范围内
-        container_path = get_container_path("/other/path", mounts)
-        assert container_path is None
 
 
 class TestContainerManager:

@@ -3,6 +3,8 @@
 
 提供高层 API，管理 Agent 沙箱的完整生命周期。
 """
+import os
+import subprocess
 import threading
 from pathlib import Path
 from typing import Optional
@@ -16,9 +18,9 @@ from .config import (
     MountConfig,
     get_sandbox_config,
     is_sandbox_enabled,
-    validate_mount_path,
 )
-from .container import ContainerConfig, ContainerManager, ContainerError, ExecResult
+from .container import ContainerConfig, ContainerManager, ContainerError, ExecResult, run_timed
+from .validator import validate_mount_path
 
 logger = get_logger("qrclaw.sandbox.manager")
 
@@ -215,34 +217,13 @@ class SandboxManager:
     
     def _exec_direct(self, command: str, cwd: str, timeout: int, env: Optional[dict]) -> ExecResult:
         """直接在主机执行命令"""
-        import subprocess
-        import time
-        import os
-        
         exec_env = os.environ.copy()
         if env:
             exec_env.update(env)
         
-        start_time = time.time()
-        
         try:
-            result = subprocess.run(
-                command,
-                shell=True,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                cwd=cwd if os.path.exists(cwd) else None,
-                env=exec_env,
-            )
-            
-            return ExecResult(
-                exit_code=result.returncode,
-                stdout=result.stdout,
-                stderr=result.stderr,
-                duration=time.time() - start_time,
-            )
-            
+            return run_timed(command, timeout, shell=True,
+                             cwd=cwd if os.path.exists(cwd) else None, env=exec_env)
         except subprocess.TimeoutExpired:
             raise ContainerError(f"命令执行超时（{timeout}s）: {command[:100]}")
     
@@ -281,27 +262,6 @@ class SandboxManager:
     def has_sandbox(self, agent_id: str) -> bool:
         """检查沙箱是否存在"""
         return agent_id in self._containers
-    
-    def list_sandboxes(self) -> list[str]:
-        """列出所有沙箱"""
-        return list(self._containers.keys())
-    
-    def cleanup(self) -> int:
-        """清理已退出的容器"""
-        with self._lock:
-            return self._cleanup()
-
-    def _cleanup(self) -> int:
-        if self._container_mgr is None:
-            return 0
-        cleaned = self._container_mgr.cleanup_exited()
-        to_remove = [
-            aid for aid, h in self._containers.items()
-            if h.container_id and not self._container_mgr.exists(h.container_id)
-        ]
-        for aid in to_remove:
-            del self._containers[aid]
-        return cleaned
 
 
 # 全局单例

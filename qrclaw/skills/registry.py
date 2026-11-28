@@ -186,11 +186,3 @@ class SkillRegistry:
     def has_skill(self, name: str) -> bool:
         """检查技能是否存在"""
         return name in self.skills
-
-    def get_all_skills(self) -> Dict[str, Skill]:
-        """获取所有技能"""
-        return self.skills
-
-    def is_loaded(self) -> bool:
-        """检查是否已加载"""
-        return self._loaded

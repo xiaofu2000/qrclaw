@@ -86,11 +86,6 @@ class Heartbeat:
 _heartbeat: Optional[Heartbeat] = None
 
 
-def get_heartbeat() -> Optional[Heartbeat]:
-    """获取全局心跳实例"""
-    return _heartbeat
-
-
 def start_heartbeat(
     interval: int = DEFAULT_INTERVAL,
     on_trigger: Callable = None
@@ -116,15 +111,6 @@ def start_heartbeat(
     return _heartbeat
 
 
-def stop_heartbeat():
-    """停止全局心跳"""
-    global _heartbeat
-    
-    if _heartbeat:
-        _heartbeat.stop()
-        _heartbeat = None
-
-
 def heartbeat_tasks(content: str) -> str:
     """注释之外没有列表条目时视为没有任务，避免空模板触发模型调用。"""
     body = re.sub(r"<!--.*?-->", "", content, flags=re.S)
@@ -132,16 +118,19 @@ def heartbeat_tasks(content: str) -> str:
     return body.strip() if has_task else ""
 
 
-def execute_heartbeat_tasks(workspace) -> str:
+def execute_heartbeat_tasks(workspace, run_fn: Optional[Callable] = None) -> str:
     """
     执行心跳任务（后台子 agent）。
 
     Args:
         workspace: 当前工作空间
+        run_fn: 运行子 agent 的函数，签名同 ``qrclaw.agent.run_sub_agent``；
+            不传时延迟导入它，基础设施层不在导入期依赖 agent 入口。
     Returns:
         str: 执行结果摘要；没有任务时返回空字符串
     """
-    from qrclaw.agent import run_sub_agent
+    if run_fn is None:
+        from qrclaw.agent import run_sub_agent as run_fn
 
     heartbeat_file = workspace.heartbeat_file
     if not heartbeat_file.exists():
@@ -166,7 +155,7 @@ def execute_heartbeat_tasks(workspace) -> str:
 
     try:
         # 创建心跳专用子 agent
-        result, _ = run_sub_agent(task, workspace, "heartbeat", sandbox_policy_agent_id=workspace.sandbox_policy_agent_id)
+        result, _ = run_fn(task, workspace, "heartbeat", sandbox_policy_agent_id=workspace.sandbox_policy_agent_id)
         logger.info(f"心跳任务执行完成: {result[:100]}...")
         return result
     except Exception as e:

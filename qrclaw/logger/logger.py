@@ -40,8 +40,7 @@ class SensitiveInfoFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         """过滤日志记录中的敏感信息"""
         if hasattr(record, 'msg') and isinstance(record.msg, str):
-            for pattern, replacement in self.SENSITIVE_PATTERNS:
-                record.msg = re.sub(pattern, replacement, record.msg, flags=re.IGNORECASE)
+            record.msg = self._filter_value(record.msg)
 
         # 同时检查 args 中的字符串参数
         if hasattr(record, 'args') and record.args:
@@ -71,7 +70,6 @@ class QRClawLogger:
     def __init__(self):
         self._initialized = False
         self._logger: Optional[logging.Logger] = None
-        self._console: Optional[Console] = None
         self._current_session_id: Optional[str] = None
 
     def setup(
@@ -120,9 +118,6 @@ class QRClawLogger:
             handler.close()
             self._logger.removeHandler(handler)
 
-        # 创建 Rich Console
-        self._console = Console()
-
         # 文件日志格式
         file_format = logging.Formatter(
             '%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s',
@@ -150,7 +145,7 @@ class QRClawLogger:
         # 控制台日志 handler（使用 Rich）
         if log_to_console:
             console_handler = RichHandler(
-                console=self._console,
+                console=Console(),
                 show_path=True,
                 show_time=True,
                 rich_tracebacks=True,
@@ -198,13 +193,6 @@ class QRClawLogger:
         handler 由 setup() 统一管理，调用方无需关心。
         """
         return logging.getLogger(name)
-
-    @property
-    def console(self) -> Console:
-        """获取 Rich Console 实例"""
-        if self._console is None:
-            self._console = Console()
-        return self._console
 
 
 # 全局日志管理器实例
@@ -255,7 +243,3 @@ def get_logger(name: str = "qrclaw") -> logging.Logger:
     """
     return _logger_manager.get_logger(name)
 
-
-def get_console() -> Console:
-    """获取 Rich Console 实例"""
-    return _logger_manager.console

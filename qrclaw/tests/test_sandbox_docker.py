@@ -82,5 +82,5 @@ def test_real_subtasks_use_unique_containers_and_clean_failures(monkeypatch):
                 with pytest.raises(RuntimeError, match="child failed"):
                     run_sub_agent("test", parent, "step-1", sandbox_policy_agent_id="docker-test-policy")
         assert len(set(runtime_ids)) == 2
-        assert not sandbox_manager.list_sandboxes()
+        assert not sandbox_manager._containers
         assert all(not sandbox_manager._get_container_mgr().exists(container) for container in containers)
