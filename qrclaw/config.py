@@ -225,7 +225,35 @@ def _compat_constants(s: Settings) -> dict[str, Any]:
     }
 
 
-# ── 兼容别名：现有模块按名字导入这些常量（AGENT_NAME、LITELLM_MODEL、COMPRESS_THRESHOLD 等）────────
+# ── 兼容别名：现有模块按名字导入这些常量 ─────────────────────────────────────
+# 这里只声明名字和类型，方便 IDE 跳转、补全和 grep；取值统一来自 _compat_constants()，
+# 由下面的 globals().update 写入（热加载时 reload_settings 同样据此刷新）。
+# 增删常量时两处要一起改，test_config.py 会检查两边的名字一致。
+AGENT_NAME: str
+MAX_ITERATIONS: int
+PLAN_ENABLED: bool
+MAX_CONCURRENT_RUNS: int
+LLM_PROVIDER: str
+LITELLM_API_KEY: str
+LITELLM_MODEL: str
+LITELLM_BASE_URL: str
+LITELLM_API_BASE: str
+LITELLM_PROXY_URL: str
+_MODEL_MAX_TOKENS: int
+COMPRESS_THRESHOLD_RATIO: float
+COMPRESS_THRESHOLD: int
+COMPRESS_SUMMARY_TARGET_TOKENS: int
+COMPRESS_RECENT_MAX_TOKENS: int
+TAVILY_API_KEY: str
+HEARTBEAT_ENABLED: bool
+HEARTBEAT_INTERVAL: int
+LOG_LEVEL: str
+LOG_MAX_DAYS: int
+LOG_TO_FILE: bool
+LOG_TO_CONSOLE: bool
+LOG_CONSOLE_LEVEL: str
+MCP_ENABLED: bool
+MCP_SERVERS: list[dict[str, Any]]
 globals().update(_compat_constants(settings))
 
 _SYNC_MODULES = (

@@ -132,3 +132,13 @@ def test_removed_compress_keys_are_ignored_and_not_written_by_default():
     assert "COMPRESS_SUMMARY_MAX_TOKENS" not in config_manager.ENV_OVERRIDES
     assert config_manager.DEFAULT_CONFIG["compress"] == {"threshold_ratio": 0.9}
     assert load_settings(config_manager.DEFAULT_CONFIG, env={}).compress.recent_max_tokens is None
+
+
+def test_compat_constant_declarations_match_values():
+    """模块级类型声明与 _compat_constants() 返回的键完全一致，且每个常量都已赋值。"""
+    from qrclaw import config
+
+    declared = set(config.__annotations__)
+    values = config._compat_constants(config.settings)
+    assert declared == set(values)
+    assert all(getattr(config, name) == value for name, value in values.items())
