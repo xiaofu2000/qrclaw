@@ -1,4 +1,4 @@
-"""Message serialization helpers for graph nodes."""
+"""模型回复与工具结果的消息格式转换，图节点和做梦 Agent 共用。"""
 from __future__ import annotations
 
 from qrclaw.providers.base import LLMResponse

@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
-from qrclaw.graph.nodes.message_codec import assistant_response_to_message, tool_result_to_message
+from qrclaw.memory.context.message_codec import assistant_response_to_message, tool_result_to_message
 from qrclaw.logger import get_logger
 from qrclaw.memory.wiki.index import atomic_write
 from qrclaw.tools import dream_tools
