@@ -426,11 +426,12 @@ class WikiMemory:
         self._index_cache = (self._index_signature(), text)
         return text
 
-    def retrievable(self, page: WikiPage) -> bool:
-        """来源撤销或整理失败期间不向 Agent 暴露旧正文和旧摘要。"""
-        with self._lock:
-            state = self.provenance.read_readonly()
+    def retrievable(self, page: WikiPage, state: dict | None = None) -> bool:
+        """来源撤销或整理失败期间不向 Agent 暴露旧正文和旧摘要；批量校验时可传入已读取的来源快照。"""
+        if state is not None:
             return self._retrievable_with_state(page, state)
+        with self._lock:
+            return self._retrievable_with_state(page, self.provenance.read_readonly())
 
     def backlinks(self, name: str) -> list[str]:
         """计算反向引用，章节和别名沿用统一解析规则。"""

@@ -703,7 +703,7 @@ def test_active_memory_uses_current_session_after_restart_or_second_request(wiki
 
 
 def test_rule_check_is_local_and_semantic_check_reports_only_candidate_pages(wiki, monkeypatch):
-    from qrclaw.server.wiki_service import SemanticReport
+    from qrclaw.memory.wiki.lint import SemanticReport
     wiki.save_page("关联页", "配置约束")
     wiki.save_page("主页面", "[[关联页#章节|别名]] 内容")
     llm = MagicMock()
