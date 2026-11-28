@@ -441,11 +441,7 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
         ws = hub.resolve_workspace(request)
         skills = _scan_skills(ws.skills_dir)
         # 若单例注册表正指向该目录，顺带刷新以识别新放入的技能文件
-        registry = SkillRegistry.get_instance()
-        if registry.is_loaded() and registry._loaded_dir == ws.skills_dir:
-            registry.skills.clear()
-            registry._loaded = False
-            registry.load_from_dir(ws.skills_dir)
+        SkillRegistry.get_instance().refresh_if_loaded(ws.skills_dir)
         return skills
 
     return router
