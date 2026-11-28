@@ -9,13 +9,14 @@ from dataclasses import dataclass
 from threading import RLock
 from typing import Any, Callable
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import qrclaw.workspace as workspace_module
 from qrclaw.logger import get_logger
 from qrclaw.workspace import Workspace, is_valid_agent_id
 
+from .errors import install_error_handlers
 from .routes import build_router
 from .session_service import SessionService
 
@@ -33,7 +34,6 @@ def _is_workspace_route(path: str) -> bool:
 @dataclass
 class _WorkspaceRuntime:
     workspace: Workspace
-    router: APIRouter
     sub_app: FastAPI
     list_sessions_endpoint: Callable[[], list[dict[str, Any]]] | None = None
     recovered: bool = False
@@ -70,27 +70,14 @@ class WorkspaceHub:
 
     def _create_runtime(self, ws: Workspace) -> _WorkspaceRuntime:
         sub_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-
-        @sub_app.exception_handler(ValueError)
-        async def _bad_input(request: Request, exc: ValueError):
-            return JSONResponse({"detail": str(exc)}, status_code=400)
-
+        install_error_handlers(sub_app)
         router = build_router(ws)
         sub_app.include_router(router)
-
-        list_endpoint = None
-        for route in router.routes:
-            if getattr(route, "path", None) == "/v1/sessions" and "GET" in (getattr(route, "methods", None) or set()):
-                list_endpoint = route.endpoint
-                break
-
-        runtime = _WorkspaceRuntime(
-            workspace=ws,
-            router=router,
-            sub_app=sub_app,
-            list_sessions_endpoint=list_endpoint,
-            recovered=False,
-        )
+        # 会话列表接口带运行状态，用来判断工作空间是否仍有任务。
+        list_endpoint = next((route.endpoint for route in router.routes
+                              if getattr(route, "path", None) == "/v1/sessions"
+                              and "GET" in (getattr(route, "methods", None) or set())), None)
+        runtime = _WorkspaceRuntime(workspace=ws, sub_app=sub_app, list_sessions_endpoint=list_endpoint)
         self._runtimes[ws.agent_id] = runtime
         return runtime
 
@@ -115,7 +102,6 @@ class WorkspaceHub:
     def _stop_runtime(self, runtime: _WorkspaceRuntime, *, clear_wiki_cache: bool = False) -> None:
         """停止工作空间的后台记忆提取、Wiki 修复与记忆做梦线程。"""
         from qrclaw.agent import stop_memory_extractions
-        from qrclaw.memory import wiki as wiki_pkg
         from qrclaw.memory.wiki import WikiMemory
         import qrclaw.memory.wiki.wiki_memory as wiki_memory_mod
 
@@ -146,7 +132,6 @@ class WorkspaceHub:
                     cached.dreams.shutdown()
                 except Exception:
                     pass
-            _ = wiki_pkg
 
     def startup(self) -> None:
         """主应用 lifespan 启动时恢复所有已注册工作空间。"""
@@ -181,16 +166,23 @@ class WorkspaceHub:
                 self._recover_runtime(runtime)
             return runtime
 
+    def runtime_for_request(self, requested_id: str) -> _WorkspaceRuntime:
+        """按请求头 X-QRClaw-Workspace 的值取运行时，空值表示当前激活的工作空间；出错时抛 HTTPException。"""
+        if requested_id:
+            if not is_valid_agent_id(requested_id):
+                raise HTTPException(status_code=400, detail=f"无效的工作空间 ID: {requested_id}")
+            if not self.has_workspace(requested_id):
+                raise HTTPException(status_code=404, detail=f"工作空间 '{requested_id}' 不存在")
+        try:
+            return self.get_runtime(requested_id or None)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     def resolve_workspace(self, request: Request) -> Workspace:
         """从请求头 X-QRClaw-Workspace 或当前激活工作空间解析目标 Workspace。"""
-        header_val = request.headers.get("x-qrclaw-workspace", "").strip()
-        if header_val:
-            if not is_valid_agent_id(header_val):
-                raise HTTPException(status_code=400, detail=f"无效的工作空间 ID: {header_val}")
-            if not self.has_workspace(header_val):
-                raise HTTPException(status_code=404, detail=f"工作空间 '{header_val}' 不存在")
-            return self.get_runtime(header_val).workspace
-        return self.active_workspace
+        return self.runtime_for_request(request.headers.get("x-qrclaw-workspace", "").strip()).workspace
 
     def switch(self, agent_id: str) -> Workspace:
         """切换默认激活的工作空间，按需初始化对应子应用。"""
@@ -255,34 +247,12 @@ class WorkspaceDispatchMiddleware:
             await self.app(scope, receive, send)
             return
 
-        requested_id = ""
-        for raw_key, raw_val in scope.get("headers") or ():
-            if raw_key == b"x-qrclaw-workspace":
-                requested_id = raw_val.decode("latin-1", errors="ignore").strip()
-                break
-
-        if requested_id:
-            if not is_valid_agent_id(requested_id):
-                resp = JSONResponse({"detail": f"无效的工作空间 ID: {requested_id}"}, status_code=400)
-                await resp(scope, receive, send)
-                return
-            if not self.hub.has_workspace(requested_id):
-                resp = JSONResponse({"detail": f"工作空间 '{requested_id}' 不存在"}, status_code=404)
-                await resp(scope, receive, send)
-                return
-            target_id = requested_id
-        else:
-            target_id = self.hub.active_agent_id
-
+        requested_id = next((raw_val.decode("latin-1", errors="ignore").strip()
+                             for raw_key, raw_val in scope.get("headers") or ()
+                             if raw_key == b"x-qrclaw-workspace"), "")
         try:
-            runtime = self.hub.get_runtime(target_id)
-        except LookupError as exc:
-            resp = JSONResponse({"detail": str(exc)}, status_code=404)
-            await resp(scope, receive, send)
+            runtime = self.hub.runtime_for_request(requested_id)
+        except HTTPException as exc:
+            await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
             return
-        except ValueError as exc:
-            resp = JSONResponse({"detail": str(exc)}, status_code=400)
-            await resp(scope, receive, send)
-            return
-
         await runtime.sub_app(scope, receive, send)

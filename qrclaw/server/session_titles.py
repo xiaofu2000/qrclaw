@@ -12,6 +12,8 @@ from threading import Thread
 from qrclaw.logger import get_logger
 from qrclaw.memory.context.session import Session
 
+from .session_service import session_file
+
 logger = get_logger("qrclaw.server.session_titles")
 
 TITLE_PROMPT = (
@@ -65,7 +67,7 @@ def suggest_title(messages: list[dict], llm=None) -> str | None:
 def generate_title(sessions_dir: Path, session_id: str, llm=None) -> str | None:
     """读取最新会话，没有标题时生成并保存；返回实际保存的标题。"""
     session = Session(sessions_dir, session_id)
-    if session.title or not session._path.exists():
+    if session.title or not session_file(session).exists():
         return None
     title = suggest_title(session.messages, llm)
     if not title:

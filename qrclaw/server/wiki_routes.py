@@ -1,7 +1,8 @@
 """工作空间级 Wiki 管理、单页版本、整库版本与记忆做梦接口，沿用本地服务的访问控制。"""
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
+from .errors import NOT_FOUND, NOT_FOUND_OR_CONFLICT, http_errors
 from .wiki_service import WikiService
 
 
@@ -59,49 +60,27 @@ def build_wiki_router(workspace) -> APIRouter:
     @router.get("/pages/{name}")
     def get_page(name: str):
         """读取正文、来源和版本，已删除页面返回 404。"""
-        try:
+        with http_errors(NOT_FOUND):
             return service.get_page(name)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.patch("/pages/{name}")
     def edit_page(name: str, request: EditWikiPageRequest):
         """用户确认的新正文独立保存为来源，版本不符时拒绝覆盖。"""
-        service.wiki._page_path(name)
-        for related in request.related:
-            service.wiki._page_path(related)
-        tags = list(dict.fromkeys(tag.strip() for tag in request.tags if tag.strip()))
-        try:
-            page = service.wiki.provenance.manual_edit(name, request.revision, request.content,
-                                                      request.description, tags, request.related)
-            return service.wiki.provenance.detail(page)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        with http_errors(NOT_FOUND_OR_CONFLICT):
+            return service.edit_page(name, request.revision, request.content, request.description,
+                                     request.tags, request.related)
 
     @router.delete("/pages/{name}")
     def delete_page(name: str, revision: int = Query(ge=0)):
         """删除前确认页面版本，取消整理且禁止旧结果将页面恢复。"""
-        service.wiki._page_path(name)
-        with service.wiki._lock:
-            page = service.wiki.get_page(name)
-            if not page:
-                raise HTTPException(status_code=404, detail="记忆页面不存在")
-            if page.revision != revision:
-                raise HTTPException(status_code=409, detail="记忆已更新，请重新载入后删除")
-            service.wiki.delete_page(name)
-        return {"deleted": True}
+        with http_errors(NOT_FOUND_OR_CONFLICT):
+            return service.delete_page(name, revision)
 
     @router.post("/pages/{name}/repair")
     def repair(name: str):
         """将页面加入整理队列，遵守自动整理的闲置和冷却策略。"""
-        service.wiki._page_path(name)
-        try:
-            service.wiki.provenance.queue(name)
-            return service.get_page(name)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        with http_errors(NOT_FOUND):
+            return service.queue_repair(name)
 
     @router.get("/pages/{name}/history")
     def page_history(name: str):
@@ -111,22 +90,14 @@ def build_wiki_router(workspace) -> APIRouter:
     @router.get("/pages/{name}/history/{revision}")
     def page_version(name: str, revision: int):
         """某个历史版本的正文；正文被抹除时只返回改动记录。"""
-        try:
+        with http_errors(NOT_FOUND):
             return service.version(name, revision)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.post("/pages/{name}/restore")
     def restore_page(name: str, request: RestoreVersionRequest):
         """恢复成历史版本，按你确认的整页修改保存。"""
-        service.wiki._page_path(name)
-        try:
-            page = service.wiki.provenance.restore_version(name, request.revision, request.current_revision)
-            return service.wiki.provenance.detail(page)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        with http_errors(NOT_FOUND_OR_CONFLICT):
+            return service.restore_version(name, request.revision, request.current_revision)
 
     @router.get("/removed")
     def removed_pages():
@@ -146,10 +117,8 @@ def build_wiki_router(workspace) -> APIRouter:
     @router.post("/store-versions/{version_id}/restore")
     def restore_store_version(version_id: str):
         """整库退回到这个版本；退回前会自动保存当前库。"""
-        try:
+        with http_errors(NOT_FOUND):
             return service.wiki.store_versions.restore(version_id, actor="restore")
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # ── 记忆整理（做梦）──────────────────────────────────────────────────────
 
@@ -157,12 +126,8 @@ def build_wiki_router(workspace) -> APIRouter:
 
     def dream_call(action):
         """统一把找不到映射为 404、状态冲突映射为 409；参数错误由全局处理为 400。"""
-        try:
+        with http_errors(NOT_FOUND_OR_CONFLICT):
             return action()
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.get("/dreams/candidates")
     def dream_candidates():

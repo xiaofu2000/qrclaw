@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+MODEL_ID = "qrclaw-agent"
 
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant", "tool"] | str
@@ -11,7 +12,7 @@ class ChatMessage(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str = "qrclaw-agent"
+    model: str = MODEL_ID
     session_id: str | None = None
     messages: list[ChatMessage] = Field(default_factory=list)
     stream: bool = False
