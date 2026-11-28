@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from qrclaw.workspace import Workspace
+from .errors import install_error_handlers
 from .system_routes import build_system_router
 from .workspace_hub import WorkspaceDispatchMiddleware, WorkspaceHub
 
@@ -37,6 +38,7 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         """恢复已加载工作空间的持久化记忆批次与做梦状态，退出时统一停止后台线程并关闭常驻 MCP 连接。"""
+        # 运行时查找，测试可替换 cleanup_mcp。
         from qrclaw.mcp_integration.runtime import cleanup_mcp
         hub.startup()
         try:
@@ -77,9 +79,7 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
             return JSONResponse({"detail": "拒绝来自其他网站的请求"}, status_code=403)
         return await call_next(request)
 
-    @app.exception_handler(ValueError)
-    async def bad_input(request: Request, exc: ValueError):
-        return JSONResponse({"detail": str(exc)}, status_code=400)
+    install_error_handlers(app)
 
     app.add_middleware(
         CORSMiddleware,

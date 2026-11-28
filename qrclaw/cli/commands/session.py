@@ -5,8 +5,7 @@ from rich.console import Console
 from rich.table import Table
 from qrclaw.memory.context.session import Session, list_sessions
 from qrclaw.workspace import Workspace
-from qrclaw.logger import setup_logger
-from qrclaw.config import LOG_LEVEL, LOG_MAX_DAYS, LOG_TO_FILE, LOG_TO_CONSOLE, LOG_CONSOLE_LEVEL
+from qrclaw.cli.commands import setup_workspace_logger, split_command
 
 
 def handle(args: str, current_session: Session, console: Console, workspace: Workspace) -> Session:
@@ -19,14 +18,11 @@ def handle(args: str, current_session: Session, console: Console, workspace: Wor
       switch <id>       切换到已有会话
       delete <id>       删除指定会话
     """
-    parts = args.strip().split(maxsplit=1)
+    subcommand, sub_args = split_command(args)
 
-    if not parts or not parts[0]:
+    if not subcommand:
         _print_help(console)
         return current_session
-
-    subcommand = parts[0]
-    sub_args = parts[1].strip() if len(parts) > 1 else ""
 
     try:
         if subcommand == "list":
@@ -67,7 +63,7 @@ def _cmd_list(current_session: Session, console: Console, workspace: Workspace) 
 
 
 def _cmd_new(session_id: str, current_session: Session, console: Console, workspace: Workspace) -> Session:
-    _reinit_logger(session_id or None, workspace)
+    setup_workspace_logger(session_id or "tmp", workspace)
     # 关键修复：必须传入 resume=False，否则会恢复最近的会话
     new_session = Session(sessions_dir=workspace.sessions_dir, session_id=session_id or None, resume=False)
     console.print(f"[bold cyan]已新建并切换到会话: {new_session.session_id}[/bold cyan]")
@@ -79,7 +75,7 @@ def _cmd_switch(session_id: str, current_session: Session, console: Console, wor
         console.print("[red]用法: /session switch <会话ID>[/red]")
         return current_session
 
-    _reinit_logger(session_id, workspace)
+    setup_workspace_logger(session_id, workspace)
     target = Session(sessions_dir=workspace.sessions_dir, session_id=session_id)
     msg = f"已切换到会话: {session_id}"
     if target.messages:
@@ -104,18 +100,6 @@ def _cmd_delete(session_id: str, current_session: Session, console: Console, wor
         console.print(f"[yellow]会话 {session_id} 不存在[/yellow]")
 
     return current_session
-
-
-def _reinit_logger(session_id: str | None, workspace: Workspace) -> None:
-    setup_logger(
-        session_id=session_id or "tmp",
-        log_level=LOG_LEVEL,
-        log_to_file=LOG_TO_FILE,
-        log_to_console=LOG_TO_CONSOLE,
-        log_max_days=LOG_MAX_DAYS,
-        console_level=LOG_CONSOLE_LEVEL,
-        log_dir=workspace.logs_dir,
-    )
 
 
 def _print_help(console: Console) -> None:

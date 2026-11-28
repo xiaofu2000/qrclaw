@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from qrclaw.memory.wiki import WikiMemory
 from qrclaw.memory.wiki.lint import WikiLint
 from qrclaw.memory.wiki.extraction.indexer import ExtractionIndexer
-from qrclaw.memory.wiki.page import wiki_links
+from qrclaw.memory.wiki.page import page_path, wiki_links
 
 
 class SemanticIssue(BaseModel):
@@ -27,6 +27,10 @@ class WikiService:
     def __init__(self, memory_dir: Path):
         """接收服务启动时确定的目录，不接受客户端传递文件路径。"""
         self.wiki = WikiMemory.for_workspace(memory_dir)
+
+    def _check_name(self, name: str) -> None:
+        """页面名不合法或越出页面目录时抛 ValueError（接口返回 400）。"""
+        page_path(self.wiki.pages_dir, name)
 
     def list_pages(self, query: str = "", offset: int = 0, limit: int = 20) -> dict:
         """管理页面可以找到待整理记忆；返回摘要，不传输所有正文和来源原文。"""
@@ -48,7 +52,7 @@ class WikiService:
 
     def get_page(self, name: str) -> dict:
         """详情在同一短锁内读取页面和来源，避免混用不同版本。"""
-        self.wiki._page_path(name)
+        self._check_name(name)
         with self.wiki._lock:
             if name in self.wiki.provenance.read_readonly()["deleted_pages"]:
                 raise FileNotFoundError("记忆页面不存在")
@@ -56,6 +60,40 @@ class WikiService:
             if page is None:
                 raise FileNotFoundError("记忆页面不存在")
             return self.wiki.provenance.detail(page)
+
+    def edit_page(self, name: str, revision: int, content: str, description: str,
+                  tags: list[str], related: list[str]) -> dict:
+        """用户确认的新正文独立保存为来源；版本不符时抛 RuntimeError，页面不存在时抛 FileNotFoundError。"""
+        self._check_name(name)
+        for item in related:
+            self._check_name(item)
+        tags = list(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))
+        page = self.wiki.provenance.manual_edit(name, revision, content, description, tags, related)
+        return self.wiki.provenance.detail(page)
+
+    def delete_page(self, name: str, revision: int) -> dict:
+        """删除前确认页面版本；页面不存在抛 FileNotFoundError，版本已变抛 RuntimeError。"""
+        self._check_name(name)
+        with self.wiki._lock:
+            page = self.wiki.get_page(name)
+            if not page:
+                raise FileNotFoundError("记忆页面不存在")
+            if page.revision != revision:
+                raise RuntimeError("记忆已更新，请重新载入后删除")
+            self.wiki.delete_page(name)
+        return {"deleted": True}
+
+    def queue_repair(self, name: str) -> dict:
+        """把页面加入整理队列并返回最新详情。"""
+        self._check_name(name)
+        self.wiki.provenance.queue(name)
+        return self.get_page(name)
+
+    def restore_version(self, name: str, revision: int, current_revision: int | None) -> dict:
+        """恢复成历史版本，按用户确认的整页修改保存。"""
+        self._check_name(name)
+        page = self.wiki.provenance.restore_version(name, revision, current_revision)
+        return self.wiki.provenance.detail(page)
 
     def history(self, name: str) -> dict:
         """页面版本列表；不返回正文，查看某个版本时再单独读取。"""
@@ -106,7 +144,7 @@ class WikiService:
             pages = self.wiki.list_pages(include_unavailable=True)
             for path in self.wiki.pages_dir.glob("*.md"):
                 try:
-                    self.wiki._page_path(path.stem)
+                    self._check_name(path.stem)
                     if self.wiki.get_page(path.stem) is None:
                         issues.append({"issue_type": "metadata", "page_name": path.stem, "detail": "页面元数据无法解析，原文件已保留", "severity": "error"})
                 except ValueError:
@@ -117,7 +155,7 @@ class WikiService:
             for page in pages:
                 if entries.get(page.name) != page.to_index_entry():
                     issues.append({"issue_type": "index", "page_name": page.name, "detail": "页面与索引不一致", "severity": "warning"})
-                if not self.wiki._retrievable_with_state(page, state):
+                if not self.wiki.retrievable(page):
                     issues.append({"issue_type": "source", "page_name": page.name, "detail": "来源失效或页面等待整理，已暂停 Agent 读取", "severity": "warning"})
                 if not page.source_ids:
                     issues.append({"issue_type": "source", "page_name": page.name, "detail": "历史来源未追溯", "severity": "info"})
