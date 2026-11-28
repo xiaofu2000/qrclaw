@@ -48,6 +48,18 @@ SUMMARIZE_PROMPT = """请把下面的对话内容整理成结构化摘要，要�
 """
 
 
+def _summary_text(msg: dict) -> str:
+    """交给摘要模型的单条消息文字：附件只写 [附件: 文件名]，不放图片或文件内容。"""
+    from qrclaw.attachments import attachment_note
+    content = msg.get("content", "")
+    if isinstance(content, list):
+        # 兼容外部写入的 content parts：只保留文字部分。
+        content = "\n".join(str(part.get("text") or "") for part in content
+                            if isinstance(part, dict) and part.get("type") == "text")
+    note = attachment_note(msg.get("attachments") or [])
+    return f"{content} {note}".strip() if note else str(content)
+
+
 def _pick_recent(messages: list[dict], max_tokens: int = None) -> tuple[list[dict], list[dict]]:
     """
     从最新消息往前选，只限制 tokens（不限制条数）。
@@ -121,9 +133,9 @@ def summarize(session) -> bool:
         logger.info("检测到旧摘要，合并进行递归压缩")
 
     history_text = "\n\n".join(
-        f"[{msg.get('role', 'unknown')}]: {msg.get('content', '')}"
+        f"[{msg.get('role', 'unknown')}]: {_summary_text(msg)}"
         for msg in old
-        if msg.get("content")
+        if msg.get("content") or msg.get("attachments")
     )
 
     try:

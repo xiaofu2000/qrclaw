@@ -19,6 +19,7 @@ class ChatCompletionRequest(BaseModel):
     temperature: float | None = None
     edit_message_id: str | None = Field(default=None, min_length=1)
     plan_enabled: bool | None = Field(default=None, description="是否允许自动规划，省略时使用项目配置")
+    attachment_ids: list[str] | None = Field(default=None, description="本条用户消息附带的附件 ID，须先上传到同一会话")
 
 
 class SessionSummary(BaseModel):

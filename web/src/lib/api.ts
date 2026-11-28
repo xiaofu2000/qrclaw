@@ -1,4 +1,4 @@
-import type { SessionDetail, SessionEvent, SessionSummary } from './types'
+import type { Attachment, SessionDetail, SessionEvent, SessionSummary } from './types'
 import type { WikiDetail, WikiDraft, WikiLintReport, WikiPageList, WikiRemovedPage, WikiStatus, WikiStoreRestoreResult, WikiStoreVersion } from '../features/memory/types'
 
 const baseUrl = import.meta.env.VITE_QRCLAW_API_BASE_URL ?? (import.meta.env.DEV ? '/api' : '')
@@ -295,8 +295,27 @@ export function createApiClient() {
         `${sessionPath(sessionId)}/cancel`, { method: 'POST' },
       )
     },
+    /** 上传一个附件：请求体就是文件原始字节，返回写入消息的附件引用；失败时抛出服务端的中文原因。 */
+    async uploadAttachment(sessionId: string, file: Blob & { name?: string }, signal?: AbortSignal) {
+      const response = await fetch(`${baseUrl}${sessionPath(sessionId)}/files?name=${encodeURIComponent(file.name ?? '')}`, withWorkspace({
+        method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file, signal,
+      }))
+      if (!response.ok) throw Object.assign(new Error(await responseError(response)), { status: response.status })
+      return response.json() as Promise<Attachment>
+    },
+    /** 读取附件内容；<img src> 带不了工作空间请求头，所以取成 Blob 再生成本地地址。 */
+    async fetchAttachment(sessionId: string, fileId: string, signal?: AbortSignal) {
+      const response = await fetch(`${baseUrl}${sessionPath(sessionId)}/files/${encodeURIComponent(fileId)}`, withWorkspace({ signal }))
+      if (!response.ok) throw Object.assign(new Error(await responseError(response)), { status: response.status })
+      return response.blob()
+    },
+    /** 移除还没发送的附件。 */
+    deleteAttachment(sessionId: string, fileId: string) {
+      return scopedRequest<{ deleted: boolean }>(`${sessionPath(sessionId)}/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' })
+    },
     /** 提交一次流式聊天；连接中断只报错，不重发可能已经执行的任务。 */
-    async chatStream(sessionId: string, content: string, onDelta: (delta: string) => void, onReady?: () => void, editMessageId?: string, planEnabled = false) {
+    async chatStream(sessionId: string, content: string, onDelta: (delta: string) => void, onReady?: () => void, editMessageId?: string, planEnabled = false,
+      attachmentIds?: string[]) {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (workspaceId) headers['X-QRClaw-Workspace'] = workspaceId
       const response = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -304,7 +323,8 @@ export function createApiClient() {
         headers,
         body: JSON.stringify({ model: 'qrclaw-agent', session_id: sessionId,
           messages: [{ role: 'user', content }], stream: true, plan_enabled: planEnabled,
-          ...(editMessageId ? { edit_message_id: editMessageId } : {}) }),
+          ...(editMessageId ? { edit_message_id: editMessageId } : {}),
+          ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}) }),
       })
       if (!response.ok) throw new Error(await responseError(response))
       onReady?.()

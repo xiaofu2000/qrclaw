@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { createApiClient } from '../../lib/api'
-import type { Conversation, SessionDetail, SessionEvent, SessionSummary } from '../../lib/types'
+import type { Attachment, Conversation, SessionDetail, SessionEvent, SessionSummary } from '../../lib/types'
+import { objectUrl, precheckFile, revokeObjectUrl, type DraftAttachment } from '../composer/attachments'
+import { rememberPreview } from './attachmentPreview'
 import {
   buildTimeline, getAgentActivity, latestReplyId, loadReadReplies, mergeSessionDelta, normalizeMessages, saveReadReplies,
   serverCounts, sessionCursor, sessionStats, subAgentCards, toConversation, turnEventStart, type ServerCounts,
@@ -28,6 +30,8 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
   const [childStreaming, setChildStreaming] = useState<Record<string, string>>({})
   const [selectedChildren, setSelectedChildren] = useState<Record<string, string>>({})
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  // 附件随草稿按会话保留在内存里；发送时一起清空，请求未被接收时恢复。
+  const [attachmentDrafts, setAttachmentDrafts] = useState<Record<string, DraftAttachment[]>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [connectionError, setConnectionError] = useState('')
   const [connecting, setConnecting] = useState(true)
@@ -56,6 +60,9 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
   // 增量读取的依据：最近一次缓存的会话与服务端确认的长度。
   const sessionsRef = useRef<Record<string, SessionDetail>>({})
   const serverCountsRef = useRef(new Map<string, ServerCounts>())
+  const attachmentSeqRef = useRef(0)
+  /** 上传途中被移除的附件：上传完成后删掉服务端文件，不再放回输入框。 */
+  const removedUploadsRef = useRef(new Set<string>())
   sessionsRef.current = sessions
 
   /** 视图只能确认当前已结束的回复，迟到的可见事件不能读掉下一轮或其他会话。 */
@@ -211,6 +218,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
       setStreaming({})
       setChildStreaming({})
       setSelectedChildren({})
+      setAttachmentDrafts({})
       setErrors({})
       setConnectionError('')
       setConnecting(true)
@@ -283,10 +291,54 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
     }
   }
 
+  /** 选择、拖入或粘贴的文件立即上传到当前会话；超限的直接标成失败，不发请求。 */
+  function addAttachments(files: File[]) {
+    const id = activeIdRef.current
+    if (!id || !files.length) return
+    let accepted = (attachmentDrafts[id] ?? []).filter(item => item.status !== 'error').length
+    const added: DraftAttachment[] = []
+    for (const file of files) {
+      const localId = `upload-${++attachmentSeqRef.current}`
+      const base = { localId, name: file.name || '未命名文件', size: file.size, mime: file.type }
+      const problem = precheckFile(file, accepted)
+      if (problem) { added.push({ ...base, status: 'error', error: problem }); continue }
+      accepted++
+      added.push({ ...base, status: 'uploading', previewUrl: file.type.startsWith('image/') ? objectUrl(file) : undefined })
+      const update = (changes: Partial<DraftAttachment>) => setAttachmentDrafts(current => current[id]
+        ? { ...current, [id]: current[id].map(item => item.localId === localId ? { ...item, ...changes } : item) } : current)
+      void api.uploadAttachment(id, file).then(ref => {
+        if (removedUploadsRef.current.delete(localId)) {
+          void api.deleteAttachment(id, ref.id).catch(() => { /* 未发送的附件留在服务端，删除会话时一并清理。 */ })
+          return
+        }
+        update({ status: 'ready', ref, name: ref.name, mime: ref.mime, size: ref.size })
+      }, error => {
+        removedUploadsRef.current.delete(localId)
+        update({ status: 'error', error: `上传失败：${(error as { message?: string } | null)?.message || String(error)}` })
+      })
+    }
+    setAttachmentDrafts(current => ({ ...current, [id]: [...(current[id] ?? []), ...added] }))
+  }
+
+  /** 移除输入框里的附件；已上传的同时删除服务端文件。 */
+  function removeAttachment(localId: string) {
+    const id = activeIdRef.current
+    const item = attachmentDrafts[id]?.find(entry => entry.localId === localId)
+    if (!item) return
+    if (item.status === 'uploading') removedUploadsRef.current.add(localId)
+    if (item.status === 'ready' && item.ref) void api.deleteAttachment(id, item.ref.id).catch(() => { /* 删除会话时一并清理。 */ })
+    revokeObjectUrl(item.previewUrl)
+    setAttachmentDrafts(current => ({ ...current, [id]: (current[id] ?? []).filter(entry => entry.localId !== localId) }))
+  }
+
   async function send(content: string, editMessageId?: string) {
     const id = activeId
     content = content.trim()
     if (!id || !content || runningSet.has(id) || mutatingSet.has(id) || loadingSet.has(id) || creatingRef.current || connecting || !sessions[id]) return
+    // 编辑重跑沿用原消息的附件；新消息带上输入框里已上传完成的附件，仍在上传或失败时不发送。
+    const pendingFiles = editMessageId ? [] : attachmentDrafts[id] ?? []
+    if (pendingFiles.some(item => item.status !== 'ready' || !item.ref)) return
+    const attachments: Attachment[] = pendingFiles.flatMap(item => item.ref ? [item.ref] : [])
     const previous = sessions[id]
     const firstTurn = !previous.messages.some(message => message.role === 'user')
     const editIndex = editMessageId ? previous.messages.findLastIndex(message => message.role === 'user') : -1
@@ -311,13 +363,18 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
       ? { ...item, title: content.replace(/\s+/g, ' ').slice(0, 60), messageCount: 1 } : item))
     setErrors(current => ({ ...current, [id]: '' }))
     setDrafts(current => ({ ...current, [id]: '' }))
+    if (pendingFiles.length) {
+      for (const item of pendingFiles) if (item.ref && item.previewUrl) rememberPreview(id, item.ref.id, item.previewUrl)
+      setAttachmentDrafts(current => ({ ...current, [id]: [] }))
+    }
     setStreaming(current => ({ ...current, [id]: '' }))
     streamBaselinesRef.current.set(id, editMessageId ? editIndex + 1 : previous.messages.length)
     setSessions(current => ({ ...current, [id]: {
       ...current[id], run_status: 'queued', run_error: null,
       history_version: editMessageId ? (previous.history_version ?? 0) + 1 : previous.history_version,
       messages: editMessageId ? [...previous.messages.slice(0, editIndex), { ...previous.messages[editIndex], content, turn_event_index: editEventStart }]
-        : [...current[id].messages, { role: 'user', content, turn_event_index: current[id].events?.length ?? 0 }],
+        : [...current[id].messages, { role: 'user', content, turn_event_index: current[id].events?.length ?? 0,
+          ...(attachments.length ? { attachments } : {}) }],
       events: editMessageId ? (previous.events ?? []).slice(0, editEventStart) : current[id].events,
     } }))
     let completed = false
@@ -333,7 +390,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
           // 后台会话只保留聊天流：每个运行中的会话再占一条过程流，几个会话同时运行就会占满浏览器对同一地址的 6 条连接。
           if (id === activeIdRef.current) startEventStream(id)
         }
-      }, editMessageId, planEnabled)
+      }, editMessageId, planEnabled, attachments.length ? attachments.map(item => item.id) : undefined)
       completed = true
       if (!deletedIdsRef.current.has(id)) {
         storeSession(await readSession(id))
@@ -353,6 +410,9 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
         setErrors(current => ({ ...current, [id]: completed ? `任务已完成，但读取结果失败：${detail}。请刷新会话。` : `请求失败：${detail}` }))
         if (!completed) {
           if (!accepted) setDrafts(current => ({ ...current, [id]: current[id] || content }))
+          if (!accepted && pendingFiles.length) {
+            setAttachmentDrafts(current => current[id]?.length ? current : { ...current, [id]: pendingFiles })
+          }
           if (!accepted && editMessageId) {
             // 未确认接收的编辑不能保留临时版本；后续只读查询继续确认真实执行状态。
             historyVersionsRef.current.set(id, previous.history_version ?? 0)
@@ -455,6 +515,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
       setSessions(without)
       setStreaming(without)
       setDrafts(without)
+      setAttachmentDrafts(without)
       setErrors(without)
       setSelectedChildren(without)
       setReadReplies(current => id in current ? saveReadReplies(without(current)) : current)
@@ -647,6 +708,8 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
     cancelling: cancellingSet.ids.has(activeId), error,
     draft: drafts[activeId] ?? '',
     setDraft: (value: string) => setDrafts(current => ({ ...current, [activeId]: value })),
+    attachments: attachmentDrafts[activeId] ?? [],
+    addAttachments, removeAttachment,
     loadConversation, newConversation, renameConversation, deleteConversation, deleteLatestMessage,
     stopConversation, stop: () => stopConversation(activeId),
     editLatestMessage: (messageId: string, content: string) => send(content, messageId), send,

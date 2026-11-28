@@ -67,8 +67,9 @@ def run(
     on_delta: Callable[[str], None] | None = None,
     record_user_message: bool = True,
     plan_enabled: bool | None = None,
+    attachments: list[dict] | None = None,
 ):
-    """运行主 Agent；流式回调只转发对用户可见的正文。"""
+    """运行主 Agent；流式回调只转发对用户可见的正文。attachments 是本条用户消息的附件引用（不含文件内容）。"""
     logger.info(f"收到用户输入: {user_input[:100]}...")
 
     set_session(session)
@@ -85,7 +86,10 @@ def run(
         if memory_integration:
             memory_integration.on_run_start()
         if record_user_message:
-            session.add({"role": "user", "content": user_input})
+            message = {"role": "user", "content": user_input}
+            if attachments:
+                message["attachments"] = [dict(ref) for ref in attachments]
+            session.add(message)
         if memory_integration:
             memory_integration.extractor.collect(session.messages)
 
