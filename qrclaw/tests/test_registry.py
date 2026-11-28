@@ -218,7 +218,7 @@ class TestExecution:
         assert "错误" in result or "校验失败" in result
 
 def test_lint_wiki_tool_matches_web_lint(tmp_path, monkeypatch):
-    """lint_wiki 工具直接调用记忆层，输出必须与 Web 的 Wiki 检查接口一致（含语义检查）。"""
+    """lint_wiki 工具与 Web 的 Wiki 检查接口都走记忆层 lint_report：两边输出一致，且报告覆盖断链、元数据、来源和语义冲突。"""
     from unittest.mock import MagicMock
     from qrclaw.memory.wiki import WikiMemory
     from qrclaw.server.wiki_service import WikiService
