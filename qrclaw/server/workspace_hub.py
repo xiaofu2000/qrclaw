@@ -1,7 +1,6 @@
 """多工作空间（Agent）运行时路由与生命周期中心。
 
-在不改动 ``routes.py`` 与 ``wiki_routes.py`` 的前提下，按 ``agent_id`` 懒加载并缓存各自独立的
-``Workspace`` 及子 ``FastAPI`` 实例，实现跨项目的会话、运行状态与 Wiki 记忆完全隔离。
+按 ``agent_id`` 懒加载并缓存各自独立的 ``Workspace`` 及子 ``FastAPI`` 实例，实现跨项目的会话、运行状态与 Wiki 记忆完全隔离。
 """
 from __future__ import annotations
 
@@ -54,10 +53,6 @@ class WorkspaceHub:
     def active_agent_id(self) -> str:
         with self._lock:
             return self._active_agent_id
-
-    @property
-    def active_workspace(self) -> Workspace:
-        return self.get_runtime(self.active_agent_id).workspace
 
     def has_workspace(self, agent_id: str) -> bool:
         """检查工作空间是否已存在（避免非法请求头在磁盘上静默创建幽灵目录）。"""

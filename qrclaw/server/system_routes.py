@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 import qrclaw.config as config_module
 from qrclaw import config_manager
 from qrclaw.mcp_integration.runtime import get_mcp_status, reconnect_mcp
-from qrclaw.config import Settings, _file_sections, active_env_overrides, load_settings, reload_settings
+from qrclaw.config import active_env_overrides, load_settings, reload_settings
 from qrclaw.logger import get_logger
 from qrclaw.skills.registry import Skill, SkillRegistry
 import qrclaw.workspace as workspace_module
@@ -366,7 +366,7 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
                     target[k] = v
 
             # 先严格校验文件配置合法性（防止无效值被环境变量掩盖而写入磁盘），再校验叠加环境变量后的配置
-            Settings.model_validate(_file_sections(merged))
+            load_settings(file_data=merged, env={})
             load_settings(file_data=merged)
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=_format_validation_error(exc)) from exc
@@ -442,7 +442,7 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
         skills = _scan_skills(ws.skills_dir)
         # 若单例注册表正指向该目录，顺带刷新以识别新放入的技能文件
         registry = SkillRegistry.get_instance()
-        if registry._loaded and registry._loaded_dir == ws.skills_dir:
+        if registry.is_loaded() and registry._loaded_dir == ws.skills_dir:
             registry.skills.clear()
             registry._loaded = False
             registry.load_from_dir(ws.skills_dir)
