@@ -19,6 +19,7 @@ from qrclaw.memory.context.session import Session
 from qrclaw.memory.context.session import SessionEvent
 from qrclaw.memory.context.runtime.manager import get_context_manager
 from qrclaw.llm_service import LLMService, get_llm_service
+from qrclaw import trace
 from qrclaw.workspace import Workspace
 from qrclaw.logger import get_logger
 from qrclaw.memory.context.message_codec import assistant_response_to_message, tool_result_to_message
@@ -73,7 +74,8 @@ def run_react_loop(
                 chat_kwargs = {"tools": tools}
                 if on_delta is not None:
                     chat_kwargs["on_delta"] = on_delta
-                response = llm.chat(messages, **chat_kwargs)
+                with trace.caller("react", f"ReAct 第 {iteration + 1} 步"):
+                    response = llm.chat(messages, **chat_kwargs)
             except TaskCancelledError:
                 logger.info("LLM 调用已由用户停止")
                 raise

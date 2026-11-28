@@ -14,6 +14,7 @@ from qrclaw.cancellation import TaskCancelledError, check_cancelled
 from qrclaw.prompts import REPLANNER_INSTRUCTION
 from qrclaw.providers.litellm_provider import LiteLLMProvider
 from qrclaw.llm_service import get_llm_service
+from qrclaw import trace
 from qrclaw.graph.nodes.router import PlanStep
 from qrclaw.memory.context.runtime.manager import get_context_manager
 from qrclaw.logger import get_logger
@@ -69,7 +70,7 @@ class ReplannerNode:
             kwargs["response_model"] = ReplanSchema
             kwargs["max_retries"] = 3
 
-            result: ReplanSchema = client.chat.completions.create(**kwargs)
+            result: ReplanSchema = trace.record_structured("replan", "重新规划", kwargs, client.chat.completions.create)
 
         except TaskCancelledError:
             raise
