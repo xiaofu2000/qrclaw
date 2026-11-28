@@ -5,9 +5,8 @@ from rich.console import Console
 from rich.table import Table
 from qrclaw.workspace import Workspace, list_agents, AGENTS_ROOT, is_valid_agent_id
 from qrclaw.memory.context.session import Session
-from qrclaw.logger import setup_logger
-from qrclaw.config import LOG_LEVEL, LOG_MAX_DAYS, LOG_TO_FILE, LOG_TO_CONSOLE, LOG_CONSOLE_LEVEL
-from qrclaw.tools.agent_tools import create_agent as _create_agent, delete_agent as _delete_agent
+from qrclaw.tools.agent_tools import create_agent, delete_agent
+from qrclaw.cli.commands import setup_workspace_logger, split_command
 
 
 def handle(args: str, current_workspace: Workspace, current_session: Session, console: Console) -> tuple[Workspace, Session]:
@@ -21,14 +20,11 @@ def handle(args: str, current_workspace: Workspace, current_session: Session, co
       switch <id>       切换到已有 agent
       delete <id>       删除指定 agent（不能删当前）
     """
-    parts = args.strip().split(maxsplit=1)
+    subcommand, sub_args = split_command(args)
 
-    if not parts or not parts[0]:
+    if not subcommand:
         _print_help(console)
         return current_workspace, current_session
-
-    subcommand = parts[0]
-    sub_args = parts[1].strip() if len(parts) > 1 else ""
 
     if subcommand == "list":
         return _cmd_list(current_workspace, console)
@@ -69,13 +65,8 @@ def _cmd_new(agent_id: str, current_workspace: Workspace, current_session: Sessi
         return current_workspace, current_session
 
     # 调用统一的创建函数（会自动写入 permissions.yaml）
-    result = _create_agent(agent_id)
-
-    if result.startswith("错误") or result.startswith("❌"):
-        console.print(f"[red]{result}[/red]")
+    if not _report_tool_result(create_agent(agent_id), console):
         return current_workspace, current_session
-
-    console.print(f"[green]{result}[/green]")
 
     new_workspace = Workspace(agent_id=agent_id)
     new_session = _switch_to(new_workspace, console)
@@ -112,38 +103,23 @@ def _cmd_delete(agent_id: str, current_workspace: Workspace, current_session: Se
         return current_workspace, current_session
 
     # 调用统一的删除函数（会清理 permissions.yaml）
-    result = _delete_agent(agent_id)
-
-    if result.startswith("错误") or result.startswith("❌"):
-        console.print(f"[red]{result}[/red]")
-    else:
-        console.print(f"[green]{result}[/green]")
-
+    _report_tool_result(delete_agent(agent_id), console)
     return current_workspace, current_session
+
+
+def _report_tool_result(result: str, console: Console) -> bool:
+    """打印创建/删除工具的结果，成功返回 True。"""
+    ok = not (result.startswith("错误") or result.startswith("❌"))
+    console.print(f"[green]{result}[/green]" if ok else f"[red]{result}[/red]")
+    return ok
 
 
 def _switch_to(workspace: Workspace, console: Console) -> Session:
     """切换到指定 workspace，重建日志和 session。"""
-    setup_logger(
-        session_id="init",
-        log_level=LOG_LEVEL,
-        log_to_file=LOG_TO_FILE,
-        log_to_console=LOG_TO_CONSOLE,
-        console_level=LOG_CONSOLE_LEVEL,
-        log_max_days=LOG_MAX_DAYS,
-        log_dir=workspace.logs_dir,
-    )
+    setup_workspace_logger("init", workspace)
     new_session = Session(sessions_dir=workspace.sessions_dir)
     # 用真实 session_id 重建日志
-    setup_logger(
-        session_id=new_session.session_id,
-        log_level=LOG_LEVEL,
-        log_to_file=LOG_TO_FILE,
-        log_to_console=LOG_TO_CONSOLE,
-        console_level=LOG_CONSOLE_LEVEL,
-        log_max_days=LOG_MAX_DAYS,
-        log_dir=workspace.logs_dir,
-    )
+    setup_workspace_logger(new_session.session_id, workspace)
     if new_session.messages:
         console.print(f"[dim]已加载历史会话，共 {len(new_session.messages)} 条消息[/dim]")
     return new_session

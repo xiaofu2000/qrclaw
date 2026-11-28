@@ -10,11 +10,10 @@ Import 顺序说明：
 import argparse
 from rich.console import Console
 from rich.panel import Panel
-from qrclaw.logger import setup_logger
 from qrclaw.workspace import Workspace, is_valid_agent_id
-from qrclaw.config import LOG_LEVEL, LOG_MAX_DAYS, LOG_TO_FILE, LOG_TO_CONSOLE, LOG_CONSOLE_LEVEL
 from qrclaw.cli.input import get_input
 from qrclaw.cli.display import show_context_usage
+from qrclaw.cli.commands import setup_workspace_logger
 from qrclaw.cli.commands import session as session_cmd
 from qrclaw.cli.commands import skill as skill_cmd
 from qrclaw.cli.commands import agent as agent_cmd
@@ -68,15 +67,7 @@ def main() -> None:
     )
 
     # 4. 初始化日志（路径由 workspace 决定）
-    setup_logger(
-        session_id=session.session_id,
-        log_level=LOG_LEVEL,
-        log_to_file=LOG_TO_FILE,
-        log_to_console=LOG_TO_CONSOLE,
-        console_level=LOG_CONSOLE_LEVEL,
-        log_max_days=LOG_MAX_DAYS,
-        log_dir=workspace.logs_dir,
-    )
+    setup_workspace_logger(session.session_id, workspace)
 
     # 5. 初始化 HEARTBEAT.md（如果不存在）
     if not workspace.heartbeat_file.exists():
@@ -151,7 +142,6 @@ def main() -> None:
             break
 
         if user_input == "clear":
-            from qrclaw.server.session_service import SessionService
             SessionService(workspace).delete_session(session.session_id)
             session.clear()
             console.print("[dim]会话已清除[/dim]\n")

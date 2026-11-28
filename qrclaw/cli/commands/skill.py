@@ -4,18 +4,16 @@
 from rich.console import Console
 from rich.table import Table
 from qrclaw.skills.registry import SkillRegistry
+from qrclaw.cli.commands import split_command
 
 
 def handle(args: str, console: Console, workspace) -> None:
     """处理 /skill 子命令。"""
-    parts = args.strip().split(maxsplit=1)
+    subcommand, sub_args = split_command(args)
 
-    if not parts or not parts[0]:
+    if not subcommand:
         _print_help(console)
         return
-
-    subcommand = parts[0]
-    sub_args = parts[1].strip() if len(parts) > 1 else ""
 
     if subcommand == "list":
         _cmd_list(console, workspace)
