@@ -1,5 +1,14 @@
 export type MessageRole = 'user' | 'assistant' | 'tool'
 
+/** 用户消息附带的文件引用；文件内容不在会话里，按 id 从附件接口读取。 */
+export type Attachment = {
+  id: string
+  name: string
+  mime: string
+  size: number
+  kind: 'image' | 'text'
+}
+
 export type Message = {
   id: string
   uuid?: string
@@ -14,6 +23,8 @@ export type Message = {
   /** 工具执行状态与上报的记忆页，来自同一调用 ID 的「工具完成」事件。 */
   toolState?: 'completed' | 'failed'
   toolPages?: string[]
+  /** 用户消息的附件（图片、文本文件），没有附件时不出现。 */
+  attachments?: Attachment[]
 }
 
 export type SubAgentCard = {
@@ -35,6 +46,7 @@ export type MessagePayload = {
   kind?: Message['kind']
   tool_call_id?: string
   tool_calls?: Array<{ id: string; function?: { name: string; arguments?: string } }>
+  attachments?: Attachment[]
 }
 
 export type Conversation = {
