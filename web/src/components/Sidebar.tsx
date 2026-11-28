@@ -1,5 +1,7 @@
 import { Plus, Library, MessageSquare, Inbox, HardDrive, Settings, X } from 'lucide-react'
 import { ConversationList } from '../features/conversations/ConversationList'
+import { SessionSearch } from '../features/search/SessionSearch'
+import { exportConversation } from '../features/search/exportSession'
 import type { AgentActivity, Conversation } from '../lib/types'
 import type { ApiClient } from '../lib/api'
 import { AgentSprite } from './AgentSprite'
@@ -36,7 +38,7 @@ type SidebarProps = {
 const THEME_LABEL = { system: '跟随系统', light: '浅色', dark: '深色' }
 
 /** 导航与历史始终在同一位置；顶部是小精灵本身，状态文字紧挨着它。 */
-export function Sidebar({ conversations, activeId, runningIds, unreadIds, mutatingIds, open, creating, memoryOpen, inboxOpen = false, settingsOpen = false,
+export function Sidebar({ api, conversations, activeId, runningIds, unreadIds, mutatingIds, open, creating, memoryOpen, inboxOpen = false, settingsOpen = false,
   workspaceId = 'default', inboxCount = 0, theme = 'system', activity, onOpenMemory, onOpenChat, onOpenInbox, onOpenSettings, onCycleTheme, onClose, onNewChat,
   onSelectConversation, onRenameConversation, onDeleteConversation }: SidebarProps) {
   const chatOpen = !memoryOpen && !inboxOpen && !settingsOpen
@@ -61,8 +63,11 @@ export function Sidebar({ conversations, activeId, runningIds, unreadIds, mutati
       </nav>
       <div className="sidebar-header"><span>会话</span><span>{conversations.length}</span></div>
       <nav className="sidebar-list" aria-label="选择会话">
-        <ConversationList conversations={conversations} activeId={chatOpen ? activeId : ''} runningIds={runningIds} unreadIds={unreadIds} mutatingIds={mutatingIds} onSelect={onSelectConversation}
-          onRename={onRenameConversation} onDelete={onDeleteConversation} />
+        <SessionSearch api={api} workspaceId={workspaceId} activeId={chatOpen ? activeId : ''} onSelect={onSelectConversation}>
+          <ConversationList conversations={conversations} activeId={chatOpen ? activeId : ''} runningIds={runningIds} unreadIds={unreadIds} mutatingIds={mutatingIds} onSelect={onSelectConversation}
+            onRename={onRenameConversation} onDelete={onDeleteConversation}
+            onExport={api ? (conversationId, format) => { void exportConversation(api, conversationId, format) } : undefined} />
+        </SessionSearch>
       </nav>
       <div className="sidebar-footer">
         <button className="sidebar-workspace-btn" type="button" onClick={onOpenSettings} title={`当前工作空间：${workspaceId}（点击切换或管理）`}>

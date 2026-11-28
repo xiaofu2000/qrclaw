@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from typing import Any, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -117,6 +118,18 @@ class MemorySettings(_Section):
     dream_parallel: int = Field(default=20, gt=0, le=64)
     dream_max_steps: int = Field(default=40, gt=0)
     dream_page_max_bytes: int = Field(default=102400, gt=0)
+    # 定时整理记忆：开启后每天到这个本地时间（HH:MM）自动发起一次做梦，结果仍需用户在界面上确认才生效。
+    dream_schedule_enabled: bool = False
+    dream_schedule_time: str = "03:00"
+
+    @field_validator("dream_schedule_time")
+    @classmethod
+    def _valid_schedule_time(cls, value: str) -> str:
+        cleaned = value.strip()
+        match = re.fullmatch(r"(\d{1,2}):(\d{2})", cleaned)
+        if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            raise ValueError("定时整理时间必须是 HH:MM 格式，例如 03:00")
+        return f"{int(match.group(1)):02d}:{match.group(2)}"
 
 
 class MCPSettings(_Section):

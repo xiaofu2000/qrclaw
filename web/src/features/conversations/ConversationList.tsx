@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { Check, CircleCheck, CircleDashed, CircleDot, LoaderCircle, Pencil, Trash2, X } from 'lucide-react'
+import { Check, CircleCheck, CircleDashed, CircleDot, Download, LoaderCircle, Pencil, Trash2, X } from 'lucide-react'
 import type { Conversation } from '../../lib/types'
+import type { ExportFormat } from '../search/searchApi'
+import '../search/search.css'
 
 /** 会话状态图标：运行中、未读回复、空白和已读各一种形状，并附读屏文字。 */
 export function SessionState({ running, unread, empty, label }: { running: boolean; unread: boolean; empty: boolean; label?: string }) {
@@ -19,11 +21,14 @@ type ConversationListProps = {
   onSelect: (conversationId: string) => void
   onRename: (conversationId: string, title: string) => void
   onDelete: (conversationId: string) => void
+  /** 导出会话（Markdown / JSON）；不传时不显示导出按钮。 */
+  onExport?: (conversationId: string, format: ExportFormat) => void
 }
 
 /** 会话列表只管理改名输入和删除确认，数据操作交给工作区。 */
-export function ConversationList({ conversations, activeId, runningIds, unreadIds, mutatingIds, onSelect, onRename, onDelete }: ConversationListProps) {
+export function ConversationList({ conversations, activeId, runningIds, unreadIds, mutatingIds, onSelect, onRename, onDelete, onExport }: ConversationListProps) {
   const [editingId, setEditingId] = useState('')
+  const [exportingId, setExportingId] = useState('')
   const [title, setTitle] = useState('')
 
   function saveTitle() {
@@ -51,6 +56,19 @@ export function ConversationList({ conversations, activeId, runningIds, unreadId
                 empty={!conversation.messageCount} label={mutatingIds.has(conversation.id) ? '更新会话中' : undefined} />
               <span className="conversation-title">{conversation.title}</span>
             </button>
+            {onExport && exportingId === conversation.id ? (
+              <div className="conversation-export-menu" role="group" aria-label={`导出会话 ${conversation.title}`}>
+                <button className="conversation-export-choice" type="button" title="导出为 Markdown（方便阅读）"
+                  onClick={() => { setExportingId(''); onExport(conversation.id, 'md') }}>Markdown</button>
+                <button className="conversation-export-choice" type="button" title="导出为 JSON（完整会话数据）"
+                  onClick={() => { setExportingId(''); onExport(conversation.id, 'json') }}>JSON</button>
+                <button className="conversation-action" type="button" aria-label="取消导出" onClick={() => setExportingId('')}><X size={14} /></button>
+              </div>
+            ) : <>
+            {onExport && (
+              <button className="conversation-action" type="button" aria-label={`导出会话 ${conversation.title}`}
+                onClick={() => setExportingId(conversation.id)}><Download size={14} /></button>
+            )}
             <button className="conversation-action" type="button" aria-label={`重命名会话 ${conversation.title}`}
               disabled={mutatingIds.has(conversation.id)}
               onClick={() => { setEditingId(conversation.id); setTitle(conversation.title) }}><Pencil size={14} /></button>
@@ -58,6 +76,7 @@ export function ConversationList({ conversations, activeId, runningIds, unreadId
               disabled={runningIds.has(conversation.id) || mutatingIds.has(conversation.id)} onClick={() => {
                 if (window.confirm(`确定删除会话“${conversation.title}”及其中的全部消息吗？此操作无法撤销。`)) onDelete(conversation.id)
               }}><Trash2 size={14} /></button>
+            </>}
           </>}
         </div>
       ))}

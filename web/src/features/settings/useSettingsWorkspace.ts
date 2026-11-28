@@ -41,6 +41,10 @@ export type ConfigFormState = {
   memoryMinTurns: string
   memoryIdleSeconds: string
   memoryCooldownSeconds: string
+  heartbeatEnabled: boolean
+  heartbeatInterval: string
+  dreamScheduleEnabled: boolean
+  dreamScheduleTime: string
   tavilyApiKeyInput: string
   clearTavilyApiKey: boolean
 }
@@ -75,6 +79,10 @@ const DEFAULT_FORM: ConfigFormState = {
   memoryMinTurns: '3',
   memoryIdleSeconds: '120',
   memoryCooldownSeconds: '300',
+  heartbeatEnabled: true,
+  heartbeatInterval: '3600',
+  dreamScheduleEnabled: false,
+  dreamScheduleTime: '03:00',
   tavilyApiKeyInput: '',
   clearTavilyApiKey: false,
 }
@@ -98,6 +106,10 @@ function toConfigForm(cfg: SystemConfigResponse): ConfigFormState {
     memoryMinTurns: String(cfg.memory.min_turns),
     memoryIdleSeconds: String(cfg.memory.idle_seconds),
     memoryCooldownSeconds: String(cfg.memory.cooldown_seconds),
+    heartbeatEnabled: cfg.heartbeat?.enabled ?? true,
+    heartbeatInterval: String(cfg.heartbeat?.interval ?? 3600),
+    dreamScheduleEnabled: cfg.memory.dream_schedule_enabled ?? false,
+    dreamScheduleTime: cfg.memory.dream_schedule_time ?? '03:00',
     tavilyApiKeyInput: '',
     clearTavilyApiKey: false,
   }
@@ -259,6 +271,12 @@ export function useSettingsWorkspace(api: SettingsApi, visible: boolean, options
           min_turns: Number(form.memoryMinTurns),
           idle_seconds: Number(form.memoryIdleSeconds),
           cooldown_seconds: Number(form.memoryCooldownSeconds),
+          dream_schedule_enabled: form.dreamScheduleEnabled,
+          dream_schedule_time: form.dreamScheduleTime.trim(),
+        },
+        heartbeat: {
+          enabled: form.heartbeatEnabled,
+          interval: Number(form.heartbeatInterval),
         },
       }
       if (form.clearApiKey) {

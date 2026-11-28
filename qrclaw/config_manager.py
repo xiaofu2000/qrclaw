@@ -70,6 +70,8 @@ DEFAULT_CONFIG = {
         "dream_parallel": 20,
         "dream_max_steps": 40,
         "dream_page_max_bytes": 102400,
+        "dream_schedule_enabled": False,
+        "dream_schedule_time": "03:00",
     },
     "mcp": {
         "servers": [],
@@ -113,6 +115,8 @@ ENV_OVERRIDES: dict[str, tuple[str, str]] = {
     "MEMORY_DREAM_PARALLEL": ("memory", "dream_parallel"),
     "MEMORY_DREAM_MAX_STEPS": ("memory", "dream_max_steps"),
     "MEMORY_DREAM_PAGE_MAX_BYTES": ("memory", "dream_page_max_bytes"),
+    "MEMORY_DREAM_SCHEDULE_ENABLED": ("memory", "dream_schedule_enabled"),
+    "MEMORY_DREAM_SCHEDULE_TIME": ("memory", "dream_schedule_time"),
     "MCP_ENABLED": ("mcp", "enabled"),
     "MCP_SERVERS": ("mcp", "servers"),  # JSON 数组
 }
