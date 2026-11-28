@@ -2,7 +2,8 @@
 
 调度器是一个后台线程，每隔 ``TICK_SECONDS`` 秒醒来一次（``tick``），每次都读取当前配置：
     心跳        heartbeat.enabled 为真时，距上次执行满 heartbeat.interval 秒就用子 Agent 跑一次 HEARTBEAT.md
-    定时整理    memory.dream_schedule_enabled 为真时，时间走过 memory.dream_schedule_time（本地 HH:MM）就发起一次做梦
+    定时整理    memory.dream_schedule_enabled 为真时，时间走过 memory.dream_schedule_time（本地 HH:MM）就发起一次做梦；
+                距上次发起整理超过 48 小时（DREAM_OVERDUE）时不等设定时刻，直接发起一次
 
 「现在该不该跑 / 下次什么时候跑」都是可注入时间的纯函数（文件下半部分），方便测试。
 执行记录落在 ``<工作空间>/logs/schedule.json``（不能放进 sessions/，那里的 *.json 都会被当成会话）。
@@ -12,6 +13,11 @@
     - 同一天只触发一次，日期落盘，重启后不会重跑
     - 没有候选会话、已有整理在运行、上次的结果还没处理（没切换也没放弃）时跳过，并记下原因
     - 从不自动切换，结果留给用户在「记忆库 → 整理记忆」里检查
+
+超时兜底（设定时刻电脑总在休眠时，定时整理会一直错过）：
+    - 每隔 OVERDUE_CHECK_INTERVAL 检查一次；距上次发起整理（不论谁发起、结果如何）超过 DREAM_OVERDUE，或从没整理过，就现在发起
+    - 同样受上面的保守规则约束；不该发起时什么都不记，等下次检查
+    - 服务启动、刚打开开关后先等满一个检查间隔，不会一启动就开始整理
 """
 from __future__ import annotations
 
@@ -40,6 +46,10 @@ HISTORY_LIMIT = 20
 RESULT_MAX_CHARS = 1000
 # 调度线程两次检查之间隔了太久（电脑休眠后醒来），超过这个时间的设定时刻不补跑。
 MISSED_GRACE = timedelta(minutes=10)
+# 超时兜底：距上次发起整理超过这么久（或从没整理过），不等设定时刻就发起一次。
+DREAM_OVERDUE = timedelta(hours=48)
+# 超时兜底多久检查一次：要读全部整理记录和会话文件，不必每秒都做；服务启动后也先等满一个间隔。
+OVERDUE_CHECK_INTERVAL = timedelta(minutes=10)
 STATE_FILE = "schedule.json"
 
 
@@ -101,6 +111,22 @@ def dream_decision(prev: datetime, now: datetime, hhmm: str, last_date: str | No
     return target, ""
 
 
+def last_dream_at(dreams: list[dict]) -> datetime | None:
+    """最近一次发起整理的时间（不论谁发起、结果如何、有没有放弃）；从没整理过返回 None。"""
+    times = []
+    for dream in dreams:
+        try:
+            times.append(datetime.fromisoformat(dream["created_at"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return max(times, default=None)
+
+
+def dream_overdue(now: datetime, last: datetime | None) -> bool:
+    """太久没整理：从没整理过，或距上次发起已满 DREAM_OVERDUE。"""
+    return last is None or now - last >= DREAM_OVERDUE
+
+
 def pending_review(dreams: list[dict]) -> dict | None:
     """已完成、但用户既没切换也没放弃的那次整理。"""
     return next((d for d in dreams if d.get("status") == "completed"
@@ -148,6 +174,7 @@ class WorkspaceScheduler:
         self._last_tick: datetime | None = None
         self._heartbeat_base: datetime | None = None
         self._heartbeat_enabled: bool | None = None
+        self._overdue_checked_at: datetime | None = None
 
     # ── 启停 ──────────────────────────────────────────────────────────────────
 
@@ -165,7 +192,7 @@ class WorkspaceScheduler:
             except OSError as exc:
                 logger.warning("创建 HEARTBEAT.md 失败 (%s): %s", self.workspace.agent_id, exc)
             now = self.clock()
-            self.started_at = self._last_tick = self._heartbeat_base = now
+            self.started_at = self._last_tick = self._heartbeat_base = self._overdue_checked_at = now
             self._heartbeat_enabled = bool(self.settings_provider().heartbeat.enabled)
             self._stop.clear()
             self._thread = threading.Thread(target=self._loop, name=f"定时任务 {self.workspace.agent_id}", daemon=True)
@@ -197,7 +224,7 @@ class WorkspaceScheduler:
         settings = self.settings_provider()
         with self._lock:
             if self.started_at is None:
-                self.started_at = self._last_tick = self._heartbeat_base = now
+                self.started_at = self._last_tick = self._heartbeat_base = self._overdue_checked_at = now
             prev, self._last_tick = self._last_tick or now, now
 
             enabled = bool(settings.heartbeat.enabled)
@@ -213,6 +240,11 @@ class WorkspaceScheduler:
                 target, reason = dream_decision(prev, now, memory.dream_schedule_time, state["dream"].get("last_date"))
                 if target is not None:
                     self._trigger_dream(now, target, reason)
+                elif now - (self._overdue_checked_at or now) >= OVERDUE_CHECK_INTERVAL:
+                    self._overdue_checked_at = now
+                    self._trigger_overdue_dream(now)
+            else:
+                self._overdue_checked_at = now  # 开关关着：重新打开后先等满一个检查间隔
 
     # ── 心跳 ──────────────────────────────────────────────────────────────────
 
@@ -289,6 +321,32 @@ class WorkspaceScheduler:
         logger.info("定时整理记忆 (%s): %s %s", self.workspace.agent_id, record["status"], record["reason"])
         state = self._read_state()
         state["dream"] = {"last_date": record["date"], "last": record}
+        self._write_state(state)
+        return record
+
+    def _trigger_overdue_dream(self, now: datetime) -> dict | None:
+        """调用方持 _lock。超时兜底：太久没整理就现在发起一次；不该发起时什么都不记，等下次检查。"""
+        try:
+            dreams = self.dreams_provider(self.workspace)
+            history = dreams.list(include_archived=True)
+            if (not dream_overdue(now, last_dream_at(history)) or dreams.active() is not None
+                    or pending_review(history) is not None
+                    or not any(item["selected"] for item in dreams.candidates())):
+                return None
+            dream = dreams.start(None, trigger="schedule")
+        except (RuntimeError, ValueError) as exc:
+            logger.info("超时兜底整理记忆没有发起 (%s): %s", self.workspace.agent_id, exc)
+            return None
+        except Exception as exc:
+            logger.error("超时兜底整理记忆失败 (%s): %s", self.workspace.agent_id, exc, exc_info=True)
+            return None
+        hours = int(DREAM_OVERDUE.total_seconds() // 3600)
+        record = {"date": now.date().isoformat(), "scheduled_for": None, "at": _iso(now), "status": "started",
+                  "dream_id": dream["id"], "reason": f"超过 {hours} 小时没有整理，自动发起"}
+        logger.info("超时兜底整理记忆 (%s): 已发起 %s", self.workspace.agent_id, dream["id"])
+        # 不动 last_date：兜底发起不占用当天的定时名额，到点时仍按保守规则判断。
+        state = self._read_state()
+        state["dream"] = {"last_date": state["dream"].get("last_date"), "last": record}
         self._write_state(state)
         return record
 
@@ -403,4 +461,4 @@ def heartbeat_running(workspace: Workspace) -> bool:
 
 __all__ = ["WorkspaceScheduler", "get_scheduler", "start_scheduler", "stop_scheduler", "heartbeat_running",
            "parse_hhmm", "next_heartbeat_at", "heartbeat_due", "crossed_schedule_time", "next_dream_at",
-           "dream_decision", "pending_review"]
+           "dream_decision", "last_dream_at", "dream_overdue", "pending_review"]

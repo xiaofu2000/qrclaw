@@ -70,7 +70,7 @@ DEFAULT_CONFIG = {
         "dream_parallel": 20,
         "dream_max_steps": 40,
         "dream_page_max_bytes": 102400,
-        "dream_schedule_enabled": False,
+        "dream_schedule_enabled": True,
         "dream_schedule_time": "03:00",
     },
     "mcp": {

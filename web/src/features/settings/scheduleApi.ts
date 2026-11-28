@@ -18,7 +18,7 @@ export type DreamScheduleRecord = {
   date: string
   scheduled_for: string | null
   at: string | null
-  /** started 已发起 / skipped 跳过（见 reason）/ failed 出错 */
+  /** started 已发起（超时兜底发起时 reason 写明原因）/ skipped 跳过（见 reason）/ failed 出错 */
   status: 'started' | 'skipped' | 'failed' | string
   dream_id: string | null
   reason: string

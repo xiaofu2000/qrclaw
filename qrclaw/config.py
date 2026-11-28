@@ -118,8 +118,9 @@ class MemorySettings(_Section):
     dream_parallel: int = Field(default=20, gt=0, le=64)
     dream_max_steps: int = Field(default=40, gt=0)
     dream_page_max_bytes: int = Field(default=102400, gt=0)
-    # 定时整理记忆：开启后每天到这个本地时间（HH:MM）自动发起一次做梦，结果仍需用户在界面上确认才生效。
-    dream_schedule_enabled: bool = False
+    # 定时整理记忆：默认开启，每天到这个本地时间（HH:MM）自动发起一次做梦，结果仍需用户在界面上确认才生效。
+    # 开启时还有超时兜底：距上次发起整理超过 48 小时就不等设定时刻直接发起（见 server/scheduler.py 的 DREAM_OVERDUE）。
+    dream_schedule_enabled: bool = True
     dream_schedule_time: str = "03:00"
 
     @field_validator("dream_schedule_time")

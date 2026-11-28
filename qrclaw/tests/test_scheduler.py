@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from qrclaw.server import scheduler as scheduler_module
 from qrclaw.server.app import create_app
 from qrclaw.server.scheduler import (
-    WorkspaceScheduler, crossed_schedule_time, dream_decision, get_scheduler, heartbeat_due,
-    next_dream_at, next_heartbeat_at, parse_hhmm, pending_review,
+    WorkspaceScheduler, crossed_schedule_time, dream_decision, dream_overdue, get_scheduler, heartbeat_due,
+    last_dream_at, next_dream_at, next_heartbeat_at, parse_hhmm, pending_review,
 )
 from qrclaw.workspace import Workspace
 
@@ -62,6 +62,16 @@ def test_dream_decision_skips_same_day_and_missed_times():
     assert hit == target and "不补跑" in reason
 
 
+def test_last_dream_time_and_overdue_after_48_hours():
+    assert last_dream_at([]) is None
+    # 不论谁发起、结果如何都算；没有时间的旧记录忽略
+    dreams = [{"created_at": "2026-11-25T10:00:00", "status": "failed"}, {"created_at": "2026-11-26T02:00:00"}, {"status": "completed"}]
+    assert last_dream_at(dreams) == datetime(2026, 11, 26, 2, 0)
+    assert dream_overdue(T0, None), "从没整理过也算太久没整理"
+    assert dream_overdue(T0, T0 - timedelta(hours=48))
+    assert not dream_overdue(T0, T0 - timedelta(hours=47, minutes=59))
+
+
 def test_pending_review_finds_unhandled_completed_dream():
     assert pending_review([{"status": "completed", "applied_at": "x"}, {"status": "failed"}]) is None
     assert pending_review([{"id": "a", "status": "completed", "applied_at": None}])["id"] == "a"
@@ -85,14 +95,15 @@ def make_settings(*, heartbeat=True, interval=3600, dream=False, time="03:00"):
 class FakeDreams:
     """只记录调用的假做梦对象；没有 apply 方法——调度器绝不能自动切换。"""
 
-    def __init__(self, *, candidates=True, active=None, dreams=None):
+    def __init__(self, *, candidates=True, active=None, dreams=None, now=T0):
         self._candidates = [{"id": "s1", "selected": candidates}]
         self._active = active
         self._dreams = list(dreams or [])
         self.started = []
+        self.now = now  # 新发起的整理记这个时间
 
-    def list(self):
-        return self._dreams
+    def list(self, include_archived=False):
+        return [d for d in self._dreams if include_archived or not d.get("archived_at")]
 
     def active(self):
         return self._active
@@ -101,8 +112,10 @@ class FakeDreams:
         return self._candidates
 
     def start(self, session_ids=None, instructions="", *, trigger="manual"):
-        dream = {"id": f"drm_20261128_030000_{len(self.started):06x}", "status": "pending", "trigger": trigger}
+        dream = {"id": f"drm_20261128_030000_{len(self.started):06x}", "status": "pending", "trigger": trigger,
+                 "created_at": self.now.isoformat()}
         self.started.append(dream)
+        self._dreams.insert(0, dream)
         return dream
 
     def get(self, dream_id):
@@ -264,6 +277,86 @@ def test_scheduled_dream_disabled_does_nothing(make_scheduler):
     assert dreams.started == [] and scheduler.status()["dream_schedule"]["next_run_at"] is None
 
 
+def old_dream(hours_ago, **fields):
+    """一次从 NOON 往前数 hours_ago 小时发起、已经切换过的整理。"""
+    return {"id": "drm_old", "status": "completed", "applied_at": "x", "archived_at": None,
+            "created_at": (NOON - timedelta(hours=hours_ago)).isoformat()} | fields
+
+
+NOON = datetime(2026, 11, 28, 12, 0, 0)
+
+
+def test_overdue_dream_starts_without_waiting_for_schedule_time(make_scheduler):
+    """每天 3 点电脑都在休眠：超过 48 小时没整理，白天服务开着时就发起一次。"""
+    dreams = FakeDreams(dreams=[old_dream(49)], now=NOON)
+    scheduler, clock, _, _ = make_scheduler(settings=make_settings(dream=True), dreams=dreams, now=NOON)
+    # 服务刚启动先等满一个检查间隔
+    clock.now = NOON + timedelta(minutes=9)
+    scheduler.tick()
+    assert dreams.started == [] and scheduler.status()["dream_schedule"]["last"] is None
+    clock.now = NOON + timedelta(minutes=10)
+    scheduler.tick()
+    assert [d["trigger"] for d in dreams.started] == ["schedule"]
+    status = scheduler.status()["dream_schedule"]
+    assert status["last"]["status"] == "started" and "超过 48 小时" in status["last"]["reason"]
+    assert status["last"]["dream_id"] == dreams.started[0]["id"]
+    assert status["last_date"] is None and status["next_run_at"] == "2026-11-29T03:00:00", "不占用定时名额"
+    # 刚发起过，后面的检查不会再发起
+    clock.now = NOON + timedelta(minutes=30)
+    scheduler.tick()
+    assert len(dreams.started) == 1
+
+
+def test_overdue_dream_starts_when_never_dreamed_and_after_missed_time(make_scheduler):
+    # 从没整理过：第一次检查就发起
+    never = FakeDreams(now=NOON)
+    scheduler, clock, _, _ = make_scheduler(settings=make_settings(dream=True), dreams=never, now=NOON)
+    clock.now = NOON + timedelta(minutes=10)
+    scheduler.tick()
+    assert len(never.started) == 1
+    scheduler.stop()
+
+    # 休眠错过了 3 点：定时那次不补跑，随后的兜底检查发起
+    missed = FakeDreams(dreams=[old_dream(72)], now=NOON)
+    scheduler2, clock2, _, _ = make_scheduler(settings=make_settings(dream=True), dreams=missed, now=T0)
+    clock2.now = NOON
+    scheduler2.tick()
+    assert missed.started == [] and "不补跑" in scheduler2.status()["dream_schedule"]["last"]["reason"]
+    clock2.now = NOON + timedelta(seconds=1)
+    scheduler2.tick()
+    assert len(missed.started) == 1 and scheduler2.status()["dream_schedule"]["last"]["status"] == "started"
+
+
+@pytest.mark.parametrize("dreams, enabled", [
+    (FakeDreams(dreams=[old_dream(47)]), True),                                         # 还没到 48 小时
+    (FakeDreams(dreams=[old_dream(49)], candidates=False), True),                       # 没有新对话
+    (FakeDreams(dreams=[old_dream(49)], active={"id": "drm_x", "status": "running"}), True),
+    (FakeDreams(dreams=[old_dream(49, applied_at=None)]), True),                        # 上次结果还没处理
+    (FakeDreams(dreams=[old_dream(49, id="drm_new", archived_at="x", created_at=NOON.isoformat())]), True),  # 刚放弃的也算整理过
+    (FakeDreams(dreams=[old_dream(49)]), False),                                        # 开关关着
+])
+def test_overdue_dream_does_not_start_or_record(make_scheduler, dreams, enabled):
+    scheduler, clock, _, _ = make_scheduler(settings=make_settings(dream=enabled), dreams=dreams, now=NOON)
+    for minutes in (10, 20):
+        clock.now = NOON + timedelta(minutes=minutes)
+        scheduler.tick()
+    assert dreams.started == [] and scheduler.status()["dream_schedule"]["last"] is None
+
+
+def test_overdue_check_waits_after_schedule_is_turned_on(make_scheduler):
+    dreams = FakeDreams(dreams=[old_dream(49)], now=NOON)
+    scheduler, clock, box, _ = make_scheduler(settings=make_settings(dream=False), dreams=dreams, now=NOON)
+    clock.now = NOON + timedelta(hours=1)
+    scheduler.tick()
+    box["settings"] = make_settings(dream=True)
+    clock.now += timedelta(seconds=1)
+    scheduler.tick()
+    assert dreams.started == [], "刚打开开关不会立刻发起"
+    clock.now += timedelta(minutes=10)
+    scheduler.tick()
+    assert len(dreams.started) == 1
+
+
 # ── 接口与服务生命周期 ─────────────────────────────────────────────────────────
 
 def test_schedule_api_and_lifespan(tmp_path):
@@ -274,8 +367,9 @@ def test_schedule_api_and_lifespan(tmp_path):
         body = client.get("/v1/schedule/status").json()
         assert body["heartbeat"]["enabled"] is True and body["heartbeat"]["next_run_at"]
         assert body["heartbeat"]["history"] == [] and body["heartbeat"]["file_exists"] is True
-        assert body["dream_schedule"] == {"enabled": False, "time": "03:00", "next_run_at": None,
-                                          "last_date": None, "last": None}
+        dream = body["dream_schedule"]
+        assert dream["enabled"] is True and dream["time"] == "03:00", "定时整理默认开启"
+        assert dream["next_run_at"] and dream["last_date"] is None and dream["last"] is None
 
         ran = []
         scheduler.heartbeat_runner = lambda ws: ran.append(ws) or {"status": "skipped", "tasks": [], "result": "", "reason": "没有任务"}

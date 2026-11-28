@@ -109,6 +109,8 @@ test('定时任务文字说明', () => {
   assert.match(fmt.describeDreamRecord(makeStatus().dream_schedule.last), /跳过了：没有需要整理的会话/)
   const started = { status: 'started', at: '2026-11-28T03:00:01', dream_id: 'drm_1', reason: '', dream_status: 'completed' }
   assert.match(fmt.describeDreamRecord(started), /已发起整理（已完成，等你检查），到「记忆库 → 整理记忆」查看结果/)
+  const overdue = { ...started, reason: '超过 48 小时没有整理，自动发起', dream_status: 'running' }
+  assert.match(fmt.describeDreamRecord(overdue), /已发起整理（超过 48 小时没有整理，自动发起）（整理中）/)
 })
 
 test('设置页定时任务区块：显示状态并把开关和时间写进配置', async () => {

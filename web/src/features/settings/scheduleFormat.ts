@@ -28,7 +28,8 @@ export function describeDreamRecord(record: DreamScheduleRecord | null) {
   const head = `${formatScheduleTime(record.at)} ${DREAM_TRIGGER_STATUS[record.status] ?? record.status}`
   if (record.status === 'started') {
     const state = record.dream_status ? `（${DREAM_STATUS[record.dream_status] ?? record.dream_status}）` : ''
-    return `${head}${state}，到「记忆库 → 整理记忆」查看结果`
+    const why = record.reason ? `（${record.reason}）` : ''
+    return `${head}${why}${state}，到「记忆库 → 整理记忆」查看结果`
   }
   return record.reason ? `${head}：${record.reason}` : head
 }
