@@ -187,44 +187,46 @@ def load_settings(file_data: Mapping[str, Any] | None = None, env: Mapping[str, 
 
 settings = load_settings()
 
-# ── 兼容别名：现有模块按名字导入这些常量 ─────────────────────────────────────
-AGENT_NAME = settings.agent.name
-MAX_ITERATIONS = settings.agent.max_iterations
-PLAN_ENABLED = settings.agent.plan_enabled
-MAX_CONCURRENT_RUNS = settings.agent.max_concurrent_runs
-
-LLM_PROVIDER = settings.llm.provider
-LITELLM_API_KEY = settings.llm.api_key
-LITELLM_MODEL = settings.llm.model
-LITELLM_BASE_URL = settings.llm.base_url
-LITELLM_API_BASE = settings.llm.api_base
-LITELLM_PROXY_URL = settings.llm.proxy_url
-
-# 模型最大上下文窗口（token数）
-_MODEL_MAX_TOKENS = settings.llm.max_tokens
-
-COMPRESS_THRESHOLD_RATIO = settings.compress.threshold_ratio
-COMPRESS_THRESHOLD = int(_MODEL_MAX_TOKENS * COMPRESS_THRESHOLD_RATIO)
 # 压缩后目标范围：摘要 + 短期记忆 = 20%~25% 上下文窗口
 COMPRESS_TARGET_MIN_RATIO = 0.20  # 最小 20%，避免压缩太短
 COMPRESS_TARGET_MAX_RATIO = 0.25  # 最大 25%，避免压缩效果差
-# 摘要目标占 10% 上下文窗口（写进摘要提示词），近期原文默认占 12%
-COMPRESS_SUMMARY_TARGET_TOKENS = int(_MODEL_MAX_TOKENS * 0.10)
-COMPRESS_RECENT_MAX_TOKENS = settings.compress.recent_budget(_MODEL_MAX_TOKENS)
 
-TAVILY_API_KEY = settings.search.tavily_api_key
 
-HEARTBEAT_ENABLED = settings.heartbeat.enabled
-HEARTBEAT_INTERVAL = settings.heartbeat.interval
+def _compat_constants(s: Settings) -> dict[str, Any]:
+    """由 settings 推出的兼容常量；启动时写入模块，热加载时据此刷新各模块里的同名副本。"""
+    max_tokens = s.llm.max_tokens  # 模型最大上下文窗口（token数）
+    return {
+        "AGENT_NAME": s.agent.name,
+        "MAX_ITERATIONS": s.agent.max_iterations,
+        "PLAN_ENABLED": s.agent.plan_enabled,
+        "MAX_CONCURRENT_RUNS": s.agent.max_concurrent_runs,
+        "LLM_PROVIDER": s.llm.provider,
+        "LITELLM_API_KEY": s.llm.api_key,
+        "LITELLM_MODEL": s.llm.model,
+        "LITELLM_BASE_URL": s.llm.base_url,
+        "LITELLM_API_BASE": s.llm.api_base,
+        "LITELLM_PROXY_URL": s.llm.proxy_url,
+        "_MODEL_MAX_TOKENS": max_tokens,
+        "COMPRESS_THRESHOLD_RATIO": s.compress.threshold_ratio,
+        "COMPRESS_THRESHOLD": int(max_tokens * s.compress.threshold_ratio),
+        # 摘要目标占 10% 上下文窗口（写进摘要提示词），近期原文默认占 12%
+        "COMPRESS_SUMMARY_TARGET_TOKENS": int(max_tokens * 0.10),
+        "COMPRESS_RECENT_MAX_TOKENS": s.compress.recent_budget(max_tokens),
+        "TAVILY_API_KEY": s.search.tavily_api_key,
+        "HEARTBEAT_ENABLED": s.heartbeat.enabled,
+        "HEARTBEAT_INTERVAL": s.heartbeat.interval,
+        "LOG_LEVEL": s.log.level,
+        "LOG_MAX_DAYS": s.log.max_days,
+        "LOG_TO_FILE": s.log.to_file,
+        "LOG_TO_CONSOLE": s.log.to_console,
+        "LOG_CONSOLE_LEVEL": s.log.console_level,
+        "MCP_ENABLED": s.mcp.active,
+        "MCP_SERVERS": s.mcp.servers,
+    }
 
-LOG_LEVEL = settings.log.level
-LOG_MAX_DAYS = settings.log.max_days
-LOG_TO_FILE = settings.log.to_file
-LOG_TO_CONSOLE = settings.log.to_console
-LOG_CONSOLE_LEVEL = settings.log.console_level
 
-MCP_ENABLED = settings.mcp.active
-MCP_SERVERS = settings.mcp.servers
+# ── 兼容别名：现有模块按名字导入这些常量（AGENT_NAME、LITELLM_MODEL、COMPRESS_THRESHOLD 等）────────
+globals().update(_compat_constants(settings))
 
 _SYNC_MODULES = (
     "qrclaw.providers.litellm_provider",
@@ -246,13 +248,7 @@ _SYNC_MODULES = (
 def active_env_overrides(env: Mapping[str, str] | None = None) -> list[str]:
     """返回当前正受环境变量覆盖的配置字段列表（如 'llm.model'）。"""
     source = os.environ if env is None else env
-    active: list[str] = []
-    for name, (section, key) in ENV_OVERRIDES.items():
-        if name in source:
-            field_path = f"{section}.{key}"
-            if field_path not in active:
-                active.append(field_path)
-    return active
+    return list(dict.fromkeys(f"{section}.{key}" for name, (section, key) in ENV_OVERRIDES.items() if name in source))
 
 
 def reload_settings(file_data: Mapping[str, Any] | None = None, env: Mapping[str, str] | None = None) -> Settings:
@@ -264,38 +260,10 @@ def reload_settings(file_data: Mapping[str, Any] | None = None, env: Mapping[str
     new_settings = load_settings(file_data=file_data, env=env)
 
     # 原地更新 settings 各配置段，保证 `from qrclaw.config import settings` 的模块同步看到新值
-    for section_name in ("agent", "llm", "search", "log", "heartbeat", "compress", "memory", "mcp"):
+    for section_name in Settings.model_fields:
         setattr(settings, section_name, getattr(new_settings, section_name))
 
-    max_tokens = settings.llm.max_tokens
-    threshold_ratio = settings.compress.threshold_ratio
-    updated_consts: dict[str, Any] = {
-        "AGENT_NAME": settings.agent.name,
-        "MAX_ITERATIONS": settings.agent.max_iterations,
-        "PLAN_ENABLED": settings.agent.plan_enabled,
-        "MAX_CONCURRENT_RUNS": settings.agent.max_concurrent_runs,
-        "LLM_PROVIDER": settings.llm.provider,
-        "LITELLM_API_KEY": settings.llm.api_key,
-        "LITELLM_MODEL": settings.llm.model,
-        "LITELLM_BASE_URL": settings.llm.base_url,
-        "LITELLM_API_BASE": settings.llm.api_base,
-        "LITELLM_PROXY_URL": settings.llm.proxy_url,
-        "_MODEL_MAX_TOKENS": max_tokens,
-        "COMPRESS_THRESHOLD_RATIO": threshold_ratio,
-        "COMPRESS_THRESHOLD": int(max_tokens * threshold_ratio),
-        "COMPRESS_SUMMARY_TARGET_TOKENS": int(max_tokens * 0.10),
-        "COMPRESS_RECENT_MAX_TOKENS": settings.compress.recent_budget(max_tokens),
-        "TAVILY_API_KEY": settings.search.tavily_api_key,
-        "HEARTBEAT_ENABLED": settings.heartbeat.enabled,
-        "HEARTBEAT_INTERVAL": settings.heartbeat.interval,
-        "LOG_LEVEL": settings.log.level,
-        "LOG_MAX_DAYS": settings.log.max_days,
-        "LOG_TO_FILE": settings.log.to_file,
-        "LOG_TO_CONSOLE": settings.log.to_console,
-        "LOG_CONSOLE_LEVEL": settings.log.console_level,
-        "MCP_ENABLED": settings.mcp.active,
-        "MCP_SERVERS": settings.mcp.servers,
-    }
+    updated_consts = _compat_constants(settings)
     globals().update(updated_consts)
 
     for module_name in _SYNC_MODULES:

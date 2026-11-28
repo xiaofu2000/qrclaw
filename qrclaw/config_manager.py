@@ -164,13 +164,18 @@ def init_config():
     logger.info("请编辑配置文件，填入你的 API Key")
 
 
+def _load_yaml() -> Any:
+    """解析配置文件；空文件按空映射处理。"""
+    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
 def read_config_file() -> dict:
     """读取配置文件原始内容（不合并默认值）；文件不存在时先创建默认配置，内容损坏时记错误并按空配置处理。"""
     if not CONFIG_FILE.exists():
         init_config()
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+        data = _load_yaml()
     except Exception as e:
         logger.error(f"读取配置文件失败，使用默认配置: {e}", exc_info=True)
         return {}
@@ -185,11 +190,7 @@ def get_config() -> dict:
     """获取完整配置字典"""
     if not CONFIG_FILE.exists():
         return DEFAULT_CONFIG.copy()
-
-    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f) or {}
-
-    return _deep_merge(DEFAULT_CONFIG, config)
+    return _deep_merge(DEFAULT_CONFIG, _load_yaml())
 
 
 def get(key: str, default: Any = None) -> Any:

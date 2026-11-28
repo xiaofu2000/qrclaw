@@ -8,6 +8,7 @@ import atexit
 import threading
 
 from qrclaw.logger import get_logger
+from qrclaw.mcp_integration.client import server_status
 
 logger = get_logger("qrclaw.mcp_integration.runtime")
 
@@ -127,6 +128,20 @@ def cleanup_mcp():
                 _mcp_manager = _mcp_loop = _mcp_stop = _mcp_thread = None
 
 
+def _status(enabled: bool, configured_enabled, status: str, error, servers: list, *,
+            connected: int = 0, total_tools: int = 0) -> dict:
+    return {
+        "enabled": enabled,
+        "configured_enabled": configured_enabled,
+        "status": status,
+        "error": error,
+        "total_servers": len(servers),
+        "connected_servers": connected,
+        "total_tools": total_tools,
+        "servers": servers,
+    }
+
+
 def get_mcp_status() -> dict:
     """获取当前 MCP 服务与工具目录的连接状态快照（不主动阻塞启动连接）。"""
     from qrclaw import config
@@ -139,76 +154,33 @@ def get_mcp_status() -> dict:
         alive = _mcp_thread is not None and _mcp_thread.is_alive() and _mcp_manager is not None
         if alive:
             snapshot = _mcp_manager.get_status_snapshot()
-            total_tools = len(_mcp_manager.tool_names)
             connected_count = sum(1 for item in snapshot if item["status"] == "connected")
-            failed_count = sum(1 for item in snapshot if item["status"] == "failed")
             if connected_count > 0:
-                overall = "connected"
-            elif failed_count > 0:
-                overall = "failed"
+                overall, error = "connected", None
             else:
-                overall = "disabled"
-            return {
-                "enabled": active,
-                "configured_enabled": configured_enabled,
-                "status": overall,
-                "error": None if connected_count > 0 else next((s["error"] for s in snapshot if s.get("error")), None),
-                "total_servers": len(snapshot),
-                "connected_servers": connected_count,
-                "total_tools": total_tools,
-                "servers": snapshot,
-            }
+                overall = "failed" if any(item["status"] == "failed" for item in snapshot) else "disabled"
+                error = next((s["error"] for s in snapshot if s.get("error")), None)
+            return _status(active, configured_enabled, overall, error, snapshot,
+                           connected=connected_count, total_tools=len(_mcp_manager.tool_names))
 
         failed = _mcp_failed
         last_error = _mcp_last_error
 
-    if not active:
-        server_items = [
-            {
-                "label": cfg.get("label", f"server-{idx}"),
-                "transport": str(cfg.get("transport", "stdio")).lower(),
-                "status": "disabled",
-                "error": None,
-                "description": str(cfg.get("description") or "").strip(),
-                "tool_count": 0,
-                "tools": [],
-            }
-            for idx, cfg in enumerate(servers_cfg)
-        ]
-        return {
-            "enabled": False,
-            "configured_enabled": configured_enabled,
-            "status": "disabled",
-            "error": None,
-            "total_servers": len(server_items),
-            "connected_servers": 0,
-            "total_tools": 0,
-            "servers": server_items,
-        }
-
+    # 未连接：按配置列出各服务。未启用时全部为 disabled；启用但尚未连上时为 not_connected，启动失败为 failed。
     item_status = "failed" if failed else "not_connected"
-    server_items = [
-        {
-            "label": cfg.get("label", f"server-{idx}"),
-            "transport": str(cfg.get("transport", "stdio")).lower(),
-            "status": "disabled" if cfg.get("enabled") is False else item_status,
-            "error": last_error if failed and cfg.get("enabled") is not False else None,
-            "description": str(cfg.get("description") or "").strip(),
-            "tool_count": 0,
-            "tools": [],
-        }
-        for idx, cfg in enumerate(servers_cfg)
-    ]
-    return {
-        "enabled": True,
-        "configured_enabled": configured_enabled,
-        "status": item_status,
-        "error": last_error if failed else None,
-        "total_servers": len(server_items),
-        "connected_servers": 0,
-        "total_tools": 0,
-        "servers": server_items,
-    }
+    server_items = []
+    for idx, cfg in enumerate(servers_cfg):
+        disabled = not active or cfg.get("enabled") is False
+        server_items.append(server_status(
+            cfg.get("label", f"server-{idx}"),
+            str(cfg.get("transport", "stdio")).lower(),
+            "disabled" if disabled else item_status,
+            error=last_error if failed and not disabled else None,
+            description=str(cfg.get("description") or "").strip(),
+        ))
+    if not active:
+        return _status(False, configured_enabled, "disabled", None, server_items)
+    return _status(True, configured_enabled, item_status, last_error if failed else None, server_items)
 
 
 def reconnect_mcp() -> dict:
