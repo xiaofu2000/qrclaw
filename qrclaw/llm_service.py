@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, TypeVar
 
+from qrclaw import trace
 from qrclaw.providers.base import LLMProvider, LLMResponse
 
 T = TypeVar("T")
@@ -27,7 +28,10 @@ class LLMService:
         temperature: float | None = None,
         on_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
-        """调用当前 Provider；需要逐块正文时传入 on_delta。"""
+        """调用当前 Provider；需要逐块正文时传入 on_delta。
+
+        绑定了会话的任务运行中，每次调用都记入运行轨迹（见 qrclaw/trace.py），记录失败不影响调用。
+        """
         kwargs = dict(
             messages=messages,
             tools=tools,
@@ -36,7 +40,15 @@ class LLMService:
         )
         if on_delta is not None:
             kwargs["on_delta"] = on_delta
-        return self.provider.chat(**kwargs)
+        pending = trace.begin(messages, tools, model=self.model_name, json_mode=json_mode,
+                              temperature=temperature, stream=on_delta is not None)
+        try:
+            response = self.provider.chat(**kwargs)
+        except BaseException as exc:
+            trace.finish(pending, error=exc)
+            raise
+        trace.finish_response(pending, response)
+        return response
 
     def structured(
         self,

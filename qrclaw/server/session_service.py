@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from filelock import FileLock
 
+from qrclaw import trace
 from qrclaw.memory.context.session import Session, delete_session, list_sessions
 from qrclaw.memory.context.session.session import latest_reply_id
 from qrclaw.workspace import Workspace
@@ -80,6 +81,8 @@ class SessionService:
             delete_session_attachments(self.workspace, session_id)
             from qrclaw.memory.wiki import WikiMemory
             WikiMemory.for_workspace(self.workspace.memory_dir).provenance.compact(self.workspace.sessions_dir)
+        # 运行轨迹含完整提示词；会话文件已不在时也清掉残留（子会话的轨迹在续接删改时清理）。
+        trace.delete_session_traces(self.workspace.root, session_id)
         return deleted
 
     def rewrite_latest_user_turn(self, session: Session, message_id: str, content: str | None) -> None:
@@ -135,6 +138,12 @@ class SessionService:
                         raise RuntimeError("会话在未完成的删改期间发生变化，已保留文件，请检查来源恢复记录")
                 for child_id in change["children"]:
                     delete_session(child_id, self.workspace.sessions_dir)
+                    trace.delete_session_traces(self.workspace.root, child_id)
+                # 被删改的内容不应再能从运行轨迹里读到。
+                if replacement is None:
+                    trace.delete_session_traces(self.workspace.root, current_id)
+                else:
+                    trace.delete_turn_traces(self.workspace.root, current_id, set(change["message_ids"] or ()))
                 if replacement is None:
                     indexer.discard()
                 else:
