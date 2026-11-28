@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArchiveRestore, ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, Link2, Pencil, RefreshCw, RotateCcw, Save, ScanLine, Search, Trash2 } from 'lucide-react'
+import { ArchiveRestore, ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, Link2, Moon, Pencil, RefreshCw, RotateCcw, Save, ScanLine, Search, Trash2 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useMemoryWorkspace } from './useMemoryWorkspace'
+import { DreamPanel } from './dream/DreamPanel'
+import { isActive, STAGES } from './dream/dreamText'
+import { useDreamWorkspace, type DreamWorkspace } from './dream/useDreamWorkspace'
 import type { createApiClient } from '../../lib/api'
 import './memory.css'
 
@@ -26,6 +29,8 @@ export function MemoryWorkspace({ api, visible, activityKey, focusPage, onOpenSe
   api: ReturnType<typeof createApiClient>; visible: boolean; activityKey: number; focusPage?: string; onOpenSession: (id: string) => void
 }) {
   const model = useMemoryWorkspace(api, visible, activityKey)
+  // 记忆整理复用记忆页对 /status 的轮询拿到当前活跃的整理；切换成功后刷新记忆列表。
+  const dream = useDreamWorkspace(api, visible, model.status?.dream ?? null, model.refresh)
   // 从聊天或属性栏点开某页记忆时直接选中它；每次打开只选一次，之后用户可自由切换。
   const focusedRef = useRef('')
   useEffect(() => {
@@ -33,14 +38,15 @@ export function MemoryWorkspace({ api, visible, activityKey, focusPage, onOpenSe
     if (focusPage && focusedRef.current !== focusPage) {
       focusedRef.current = focusPage
       model.selectPage(focusPage)
+      if (dream.open) dream.closePanel()
     }
   })
-  return <div hidden={!visible} className="memory-workspace" role="main" aria-label="记忆管理"><MemoryPanel model={model} onOpenSession={onOpenSession} /></div>
+  return <div hidden={!visible} className="memory-workspace" role="main" aria-label="记忆管理"><MemoryPanel model={model} dream={dream} onOpenSession={onOpenSession} /></div>
 }
 
 /** 记忆列表、详情、来源和编辑表单，所有业务操作委托 ViewModel。 */
-export function MemoryPanel({ model, onOpenSession }: {
-  model: ReturnType<typeof useMemoryWorkspace>; onOpenSession: (id: string) => void
+export function MemoryPanel({ model, dream, onOpenSession }: {
+  model: ReturnType<typeof useMemoryWorkspace>; dream?: DreamWorkspace; onOpenSession: (id: string) => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState('')
   const [confirmStore, setConfirmStore] = useState('')
@@ -51,6 +57,7 @@ export function MemoryPanel({ model, onOpenSession }: {
   const draft = model.draft
   const content = page ? linkedMarkdown(page.content) : ''
   const repairJobs = model.status?.repairs.filter(job => ['pending', 'processing', 'failed'].includes(job.status)) || []
+  const activeDream = model.status?.dream && isActive(model.status.dream) ? model.status.dream : null
 
   /** 窄屏打开正文后将焦点交给返回按钮，业务选择仍由 ViewModel 处理。 */
   function openPage(name: string) {
@@ -73,6 +80,8 @@ export function MemoryPanel({ model, onOpenSession }: {
     <header className="memory-header">
       <h1>记忆库</h1>
       <div className="memory-actions">
+        {dream && <button className={activeDream ? 'memory-dream-entry running' : 'memory-dream-entry'} onClick={dream.open ? dream.closePanel : dream.openPanel} aria-expanded={dream.open}>
+          <Moon size={15} aria-hidden="true" />整理记忆{activeDream ? ` · ${STAGES.find(stage => stage.id === activeDream.stage)?.title || activeDream.stage}中` : ''}</button>}
         <button onClick={model.refresh} disabled={model.mutating}><RefreshCw size={15} aria-hidden="true" />刷新</button>
         <button onClick={() => void model.lint()} disabled={model.mutating}><ScanLine size={15} aria-hidden="true" />检查记忆</button>
         <button onClick={model.toggleVersions} aria-expanded={!!model.versionsOpen}><ArchiveRestore size={15} aria-hidden="true" />版本与恢复</button>
@@ -122,7 +131,7 @@ export function MemoryPanel({ model, onOpenSession }: {
         <div className="memory-lint-content">{model.report.issues.length ? model.report.issues.map((issue, index) => <div key={index}><button onClick={() => openPage(issue.page_name)}>{issue.page_name}<ArrowUpRight size={13} aria-hidden="true" /></button><span>{issue.detail}</span></div>) : <p><CheckCircle2 size={16} aria-hidden="true" />未发现规则检查问题。</p>}</div>
       </details>}
     </div>
-    <div className="memory-layout" data-active-pane={activePane}>
+    {dream?.open ? <DreamPanel dream={dream} onOpenMemoryPage={name => { dream.closePanel(); openPage(name) }} /> : <div className="memory-layout" data-active-pane={activePane}>
       <section className="memory-list" aria-label="记忆列表" ref={listRef}>
         <div className="memory-list-heading"><h2>全部记忆</h2><span>{model.pages.total}</span></div>
         <label className="memory-search"><span className="sr-only">搜索记忆</span><Search size={16} aria-hidden="true" />
@@ -200,6 +209,6 @@ export function MemoryPanel({ model, onOpenSession }: {
           </section>}
         </> : <div className="memory-detail-empty"><FileText size={36} strokeWidth={1.25} aria-hidden="true" /><h2>{model.loading ? '正在读取记忆…' : model.selected ? '此页面不存在' : '知识，从一次对话开始'}</h2><p>{model.loading ? '正在载入页面正文与来源。' : model.selected ? '请选择其他记忆。' : '选择一条记忆，查看正文、关联与来源。'}</p></div>}
       </section>
-    </div>
+    </div>}
   </>
 }

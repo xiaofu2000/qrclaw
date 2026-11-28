@@ -1,0 +1,179 @@
+/* 整理记忆（做梦）面板：沿用记忆页的颜色变量、按钮和折叠样式。 */
+.dream-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; border-top: 1px solid var(--line); background: var(--surface); }
+.dream-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 20px; padding: 16px 24px 12px; }
+.dream-title { min-width: 0; max-width: 72ch; }
+.dream-title h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; font-weight: 650; }
+.dream-title h2 > svg { color: var(--accent); }
+.dream-title p { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.75; }
+.dream-panel .memory-actions button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.dream-panel > .memory-notice { margin: 0 24px 10px; }
+.dream-body { display: grid; gap: 16px; padding: 0 24px 32px; min-width: 0; }
+.dream-hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.dream-hint > svg { vertical-align: -2px; margin-right: 4px; }
+.dream-running-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0; background: var(--accent-soft); }
+.dream-running-banner > button { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 12px; }
+@keyframes dream-spin { to { transform: rotate(360deg); } }
+.dream-spin { animation: dream-spin 1.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .dream-spin { animation: none; } }
+
+/* 流程步骤条：固定代码用中性底色，Agent 用强调色，人工确认用描边。 */
+.dream-flow { display: grid; gap: 8px; }
+.dream-stages { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.dream-stage { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); font-size: 12px; line-height: 1.55; }
+.dream-stage.agent { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+.dream-stage.human { background: var(--surface); border-style: dashed; }
+.dream-stage-top { display: flex; align-items: center; gap: 7px; }
+.dream-stage-top strong { font-size: 13px; font-weight: 650; }
+.dream-stage-top > svg { margin-left: auto; color: var(--accent); }
+.dream-stage-index { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dream-kind { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
+.dream-stage.agent .dream-kind { color: var(--accent); }
+.dream-stage-detail { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.dream-stage.waiting { opacity: .6; }
+.dream-stage.done .dream-stage-index { border-color: var(--success); background: var(--success); color: var(--surface); }
+.dream-stage.current { outline: 2px solid var(--accent); outline-offset: -1px; }
+.dream-stage.current .dream-stage-index { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.dream-stage.failed { border-color: var(--danger); }
+.dream-stage.failed .dream-stage-index { border-color: var(--danger); background: var(--danger); color: var(--surface); }
+.dream-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.dream-legend > span { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 0 6px; border-radius: 6px; background: var(--surface-soft); color: var(--ink-2); }
+.dream-legend > span:first-child { margin-left: 0; }
+.dream-legend .dream-legend-agent { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); }
+
+/* 分区、发起表单 */
+.dream-section { display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); font-size: 13px; }
+.dream-section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.dream-section-heading h3, .dream-field h3 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 650; }
+.dream-section-heading h3 > svg { color: var(--muted); }
+.dream-section-heading h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.dream-candidates { display: grid; gap: 2px; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.dream-candidate { display: flex; align-items: flex-start; gap: 10px; padding: 8px 6px; border-radius: 8px; cursor: pointer; }
+.dream-candidate:hover { background: var(--surface-soft); }
+.dream-candidate input, .dream-check input { margin-top: 3px; accent-color: var(--accent); }
+.dream-candidate > span { display: grid; gap: 2px; min-width: 0; }
+.dream-candidate strong { font-weight: 550; overflow-wrap: anywhere; }
+.dream-candidate small { color: var(--muted); font-size: 11px; }
+.dream-check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.dream-field { display: grid; gap: 8px; }
+.dream-field textarea { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); color: var(--ink); font-size: 13px; line-height: 1.7; resize: vertical; }
+.dream-field textarea:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dream-start-actions { gap: 8px 14px; }
+
+/* 概况、状态 */
+.dream-summary { display: grid; gap: 8px; font-size: 12px; }
+.dream-summary-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; color: var(--muted); font-size: 12px; line-height: 1.7; font-variant-numeric: tabular-nums; }
+.dream-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-weight: 550; }
+.dream-status.running, .dream-status.pending { color: var(--accent); }
+.dream-status.completed, .dream-status.done { color: var(--success); }
+.dream-status.failed { color: var(--danger); }
+.dream-status.canceled, .dream-status.skipped { color: var(--warning); }
+.dream-tag { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.6; white-space: nowrap; }
+
+/* Agent 卡片 */
+.dream-agents { display: grid; gap: 8px; }
+.dream-agent { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.dream-agent.running { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.dream-agent.failed { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.dream-agent-button { display: grid; gap: 4px; width: 100%; padding: 10px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; }
+.dream-agent-button:hover { background: var(--surface-soft); }
+.dream-agent-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.dream-agent-line > svg { color: var(--accent); }
+.dream-agent-line code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.dream-agent-line strong { min-width: 0; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
+.dream-agent-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dream-agent-open { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: var(--accent); }
+.dream-agent-button[aria-expanded="true"] .dream-agent-open > svg { transform: rotate(180deg); }
+.dream-agent-summary { margin: 0; padding: 0 12px 10px; color: var(--ink-2); font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dream-agent > .memory-error-text { margin: 0; padding: 0 12px 10px; font-size: 12px; }
+
+/* 过程回看 */
+.dream-steps { display: grid; gap: 10px; padding: 12px; border-top: 1px solid var(--line); min-width: 0; }
+.dream-steps > p { margin: 0; }
+.dream-loop { padding: 8px 10px; border-radius: 8px; background: var(--surface-soft); }
+.dream-context { display: grid; gap: 6px; }
+.dream-context h4, .dream-final h4, .dream-problems h4, .dream-page h4 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 650; }
+.dream-page h4 > small { color: var(--muted); font-weight: 400; }
+.dream-fold { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12px; }
+.dream-fold > summary { min-height: 32px; padding: 5px 10px; }
+.dream-fold > summary small { margin-left: 8px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.dream-fold > pre, .dream-inline code { font-family: var(--mono); font-size: 11px; }
+.dream-fold > pre { max-height: 420px; margin: 0; padding: 10px 12px; overflow: auto; border-top: 1px solid var(--line); background: var(--surface-soft); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.dream-fold > .dream-markdown { padding: 10px 12px; border-top: 1px solid var(--line); }
+.dream-inline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 12px; }
+.dream-inline > span { color: var(--muted); }
+.dream-inline code { overflow-wrap: anywhere; white-space: pre-wrap; }
+.dream-tools-available { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--muted); font-size: 11px; }
+.dream-tools-available code { padding: 1px 6px; border-radius: 6px; background: var(--surface-soft); color: var(--ink-2); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
+.dream-step-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.dream-step { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--surface); min-width: 0; }
+.dream-step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: 12px; }
+.dream-step-head > span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dream-said { display: grid; gap: 4px; font-size: 13px; }
+.dream-said-label, .dream-tool-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
+.dream-markdown { font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
+.dream-tool { display: grid; gap: 6px; padding: 8px 10px; border-radius: 8px; background: var(--surface-soft); min-width: 0; }
+.dream-tool.failed { background: var(--danger-soft); }
+.dream-tool-name code { color: var(--ink); font-family: var(--mono); font-size: 12px; font-weight: 600; }
+.dream-tool-name small { color: var(--muted); font-size: 11px; }
+.dream-end { display: flex; align-items: center; gap: 4px; color: var(--success); }
+.dream-final { display: grid; gap: 4px; font-size: 12px; line-height: 1.7; }
+.dream-final p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 结果与对比 */
+.dream-changes { display: grid; gap: 8px; }
+.dream-change-group { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: start; font-size: 12px; }
+.dream-change-label { font-weight: 600; }
+.dream-change-group.added .dream-change-label { color: var(--success); }
+.dream-change-group.removed .dream-change-label { color: var(--danger); }
+.dream-change-group.changed .dream-change-label { color: var(--accent); }
+.dream-change-group.merged .dream-change-label { color: var(--warning); }
+.dream-change-pages { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.dream-change-pages > button, .dream-change-pages > span { display: inline-flex; align-items: center; gap: 3px; min-height: 28px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: 12px; text-align: left; overflow-wrap: anywhere; }
+.dream-change-pages > button:hover { border-color: var(--line-strong); background: var(--surface-soft); }
+.dream-change-pages > button.selected { border-color: var(--accent); background: var(--accent-soft); }
+.dream-problems { display: grid; gap: 6px; }
+.dream-problems h4 > svg { color: var(--warning); }
+.dream-problem { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.dream-problem > span { color: var(--muted); }
+.dream-problem.error > strong { color: var(--danger); }
+.dream-problem.warning > strong { color: var(--warning); }
+.dream-page { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.dream-page .memory-actions button { min-height: 30px; padding: 4px 9px; }
+.dream-warning { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warning) 12%, var(--surface)); color: var(--warning); font-size: 12px; line-height: 1.6; }
+.dream-warning > svg { margin-top: 3px; flex: 0 0 auto; }
+.dream-meta-diff { display: grid; gap: 4px; font-size: 12px; }
+.dream-meta-diff > div { display: flex; flex-wrap: wrap; gap: 4px 8px; overflow-wrap: anywhere; }
+.dream-meta-diff span { color: var(--muted); }
+.dream-meta-diff del { color: var(--danger); }
+.dream-meta-diff ins { color: var(--success); text-decoration: none; }
+.dream-page .dream-diff { max-height: 520px; margin: 0; padding: 10px 0; overflow: auto; font-family: var(--mono); font-size: 11px; line-height: 1.7; white-space: normal; }
+.dream-diff-line { display: block; padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dream-diff-line.add { background: color-mix(in srgb, var(--success) 14%, transparent); }
+.dream-diff-line.del { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--ink-2); }
+.dream-diff-line.skip { color: var(--muted); font-style: italic; }
+.dream-confirm { margin: 0; }
+.dream-confirm p { margin: 0 0 8px; }
+.dream-name-list { margin: 0 0 10px; padding-left: 20px; }
+
+/* 历史 */
+.dream-history { display: grid; gap: 6px; }
+.dream-history-item { display: grid; gap: 4px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); text-align: left; font-size: 12px; }
+.dream-history-item:hover { border-color: var(--line-strong); background: var(--surface-soft); }
+.dream-history-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.dream-history-meta { color: var(--muted); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1000px) {
+  .dream-stages { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+}
+@media (max-width: 760px) {
+  .dream-header { padding: 12px 16px 8px; }
+  .dream-panel > .memory-notice { margin-right: 16px; margin-left: 16px; }
+  .dream-body { padding: 0 16px 28px; }
+  .dream-section { padding: 12px; }
+  .dream-stages { grid-template-columns: minmax(0, 1fr); }
+  .dream-stage { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .dream-stage-detail { flex-basis: 100%; }
+  .dream-field textarea { font-size: 16px; }
+  .dream-change-group { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .dream-agent-open { margin-left: 0; }
+}

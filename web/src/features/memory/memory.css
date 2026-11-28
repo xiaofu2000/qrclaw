@@ -186,3 +186,6 @@
 .memory-version-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; line-height: 1.6; }
 .memory-version-line > span { color: var(--muted); font-size: 12px; }
 .memory-version .memory-notice { margin: 0; }
+
+/* 整理记忆入口：有整理在进行时用强调色提示 */
+.memory-actions .memory-dream-entry.running { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
