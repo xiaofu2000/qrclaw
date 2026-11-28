@@ -1,7 +1,7 @@
 """记忆整理（做梦）：代码编排的工作流 + 多个 Agent，参照 Claude 官方教程 "Dreaming with a dynamic workflow"。
 
     代码：挑会话 → 复制记忆库 → 拼出每个会话的完整记录
-    Agent：每个会话一个分析员（按顺序，各自只看自己那个会话）
+    Agent：每个会话一个分析员（按组并行，组和组之间串行；各自只看自己那个会话）
     Agent：一个整理员（合并重复、解决矛盾、修正链接）
     代码：检查页面、处理"已合并"标记、生成新旧对比
     你查看结果 → 切换（先自动存整库版本）/ 放弃
@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -45,15 +46,21 @@ class WikiDreams:
     """单个工作空间的记忆整理任务。"""
 
     def __init__(self, memory, llm=None):
-        from qrclaw.config import settings
         self.memory = memory
         self.root = memory.memory_dir / ".dreams"
         self.sessions_dir = memory.memory_dir.parent / "sessions"
-        self.settings = settings.memory
         self.llm = llm
         self._lock = threading.RLock()
+        # 并行的分析员可能同时改同一页：每次工具调用"读页面 → 改 → 写回"在这把锁里完成。
+        self._page_lock = threading.Lock()
         self._canceled: set[str] = set()
         self._threads: dict[str, threading.Thread] = {}
+
+    @property
+    def settings(self):
+        """每次读最新配置：配置热更新会整体替换 settings.memory。"""
+        from qrclaw.config import settings
+        return settings.memory
 
     # ── 任务文件 ──────────────────────────────────────────────────────────────
 
@@ -266,7 +273,7 @@ class WikiDreams:
     def _run_one(self, dream_id: str, *, role: str, name: str, system_prompt: str, task: str, transcript: Path | None, on_step):
         directory = self._dir(dream_id)
         context = dream_tools.DreamToolContext(pages_dir=directory / "pages", transcript=transcript,
-                                               page_max_bytes=self.settings.dream_page_max_bytes)
+                                               page_max_bytes=self.settings.dream_page_max_bytes, lock=self._page_lock)
         return run_agent(llm=self._llm(), role=role, system_prompt=system_prompt, task=task, context=context,
                          max_steps=self.settings.dream_max_steps, record_path=directory / "steps" / f"{name}.json",
                          should_cancel=lambda: self._should_cancel(dream_id), on_step=on_step)
@@ -276,31 +283,44 @@ class WikiDreams:
             dream["usage"][key] += usage.get(key, 0)
 
     def _analyze(self, dream_id: str) -> list[str]:
-        """每个会话一个分析员，按顺序跑；某个失败只记下原因，继续下一个。"""
-        summaries = []
+        """每个会话一个分析员。同组的并行跑，一组跑完再跑下一组（同官方教程）；某个失败只记下原因，其他照常。"""
         dream = self.get(dream_id)
-        for index, session in enumerate(dream["sessions"], 1):
+        sessions = list(enumerate(dream["sessions"]))
+        size = self.settings.dream_parallel
+        self._llm()  # 先在主线程建好模型服务，避免并行的分析员各建一个
+        summaries: dict[int, str] = {}
+        for start in range(0, len(sessions), size):
             if self._should_cancel(dream_id):
                 raise DreamCanceled()
-            transcript = self._dir(dream_id) / "transcripts" / f"{session['id']}.md"
-            if not session.get("message_count"):
-                self._set_session(dream_id, index - 1, status="skipped", summary="没有可读的正文")
-                continue
-            self._set_session(dream_id, index - 1, status="running")
-            run = self._run_one(dream_id, role=AgentType.DREAM_ANALYZER, name=f"analyzer-{index:02d}", system_prompt=ANALYZER_SYSTEM,
-                                task=analyzer_task(session["title"], session["id"], dream["instructions"], dream["deleted_pages"]),
-                                transcript=transcript, on_step=lambda r, i=index - 1: self._set_session(dream_id, i, steps=r.steps))
-            status = {"done": "done", "max_steps": "done", "canceled": "canceled"}.get(run.status, "failed")
-            with self._lock:
-                current = self.get(dream_id)
-                current["sessions"][index - 1].update(status=status, steps=run.steps, summary=run.summary, error=run.error,
-                                                       changes=len(run.changes), agent=f"analyzer-{index:02d}")
-                self._add_usage(current, run.usage)
-                self._save(current)
-            if run.status == "canceled":
+            group = sessions[start:start + size]
+            with ThreadPoolExecutor(max_workers=len(group), thread_name_prefix=f"分析员 {dream_id[4:19]}") as pool:
+                results = list(pool.map(lambda item: self._analyze_one(dream_id, dream, *item), group))
+            if any(status == "canceled" for status, _ in results):
                 raise DreamCanceled()
-            summaries.append(f"{session['title']}：{run.summary or run.error or '没有总结'}")
-        return summaries
+            summaries.update({index: summary for (index, _), (_, summary) in zip(group, results) if summary})
+        return [summaries[index] for index in sorted(summaries)]
+
+    def _analyze_one(self, dream_id: str, dream: dict, index: int, session: dict) -> tuple[str, str | None]:
+        """跑一个分析员，返回 (状态, 给整理员看的总结)。"""
+        transcript = self._dir(dream_id) / "transcripts" / f"{session['id']}.md"
+        if not session.get("message_count"):
+            self._set_session(dream_id, index, status="skipped", summary="没有可读的正文")
+            return "skipped", None
+        name = f"analyzer-{index + 1:02d}"
+        self._set_session(dream_id, index, status="running")
+        run = self._run_one(dream_id, role=AgentType.DREAM_ANALYZER, name=name, system_prompt=ANALYZER_SYSTEM,
+                            task=analyzer_task(session["title"], session["id"], dream["instructions"], dream["deleted_pages"]),
+                            transcript=transcript, on_step=lambda r: self._set_session(dream_id, index, steps=r.steps))
+        status = {"done": "done", "max_steps": "done", "canceled": "canceled"}.get(run.status, "failed")
+        with self._lock:
+            current = self.get(dream_id)
+            current["sessions"][index].update(status=status, steps=run.steps, summary=run.summary, error=run.error,
+                                              changes=len(run.changes), agent=name)
+            self._add_usage(current, run.usage)
+            self._save(current)
+        if status == "canceled":
+            return status, None
+        return status, f"{session['title']}：{run.summary or run.error or '没有总结'}"
 
     def _set_session(self, dream_id: str, index: int, **changes) -> None:
         with self._lock:

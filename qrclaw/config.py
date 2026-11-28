@@ -111,9 +111,10 @@ class MemorySettings(_Section):
     # 整库版本：保留天数，以及至少保留的最近份数。
     store_versions_days: int = Field(default=30, gt=0)
     store_versions_keep: int = Field(default=5, gt=0)
-    # 记忆整理（做梦）：一次最多分析几个会话、没做过梦时取最近几天、每个 Agent 最多几步、单页上限（字节）。
+    # 记忆整理（做梦）：一次最多分析几个会话、没做过梦时取最近几天、几个分析员一组并行、每个 Agent 最多几步、单页上限（字节）。
     dream_max_sessions: int = Field(default=20, gt=0, le=100)
     dream_recent_days: int = Field(default=14, gt=0)
+    dream_parallel: int = Field(default=20, gt=0, le=64)
     dream_max_steps: int = Field(default=40, gt=0)
     dream_page_max_bytes: int = Field(default=102400, gt=0)
 

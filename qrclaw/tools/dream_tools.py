@@ -33,6 +33,8 @@ class DreamToolContext:
     transcript: Path | None = None        # 分析员只能读分配给自己的这份会话记录
     page_max_bytes: int = 102400
     changes: list[dict] = field(default_factory=list)
+    # 同一次做梦的分析员共用一把锁，"读页面 → 改 → 写回"不会被另一个分析员插进来。
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def set_context(context: DreamToolContext | None) -> None:
@@ -188,40 +190,43 @@ def memory_search(query: str, limit: int = 10) -> str:
 @register(description="新建一个页面。页面已存在时报错，请改用 memory_str_replace 修改。", args_model=CreateArgs, agents=BOTH)
 @_tool
 def memory_create(name: str, description: str, content: str, tags: list[str] | None = None, related: list[str] | None = None) -> str:
-    if _path(name).exists():
-        raise ToolError(f"页面「{name}」已存在，请用 memory_read 查看后再用 memory_str_replace 修改")
-    _save(WikiPage(name=name, content=content.strip(), description=description.strip(),
-                   tags=_clean_list(tags), related=_clean_list(related)), "create")
+    with _context().lock:
+        if _path(name).exists():
+            raise ToolError(f"页面「{name}」已存在（可能是另一个分析员刚建的），请用 memory_read 查看后再用 memory_str_replace 修改")
+        _save(WikiPage(name=name, content=content.strip(), description=description.strip(),
+                       tags=_clean_list(tags), related=_clean_list(related)), "create")
     return f"已新建页面「{name}」。"
 
 
 @register(description="把页面正文里的一段原文替换成新文本。原文必须恰好出现一次；改之前先用 memory_read 读最新内容。", args_model=ReplaceArgs, agents=BOTH)
 @_tool
 def memory_str_replace(name: str, old_str: str, new_str: str = "") -> str:
-    page = _load(name)
-    count = page.content.count(old_str)
-    if count == 0:
-        raise ToolError("正文里没有找到这段原文，请先用 memory_read 读最新内容（行号不属于正文）")
-    if count > 1:
-        raise ToolError(f"这段原文出现了 {count} 次，请多带一些上下文让它唯一")
-    page.content = page.content.replace(old_str, new_str, 1).strip()
-    if not page.content:
-        raise ToolError("替换后正文为空；要并掉整页请用 memory_mark_merged")
-    _save(page, "update")
+    with _context().lock:
+        page = _load(name)
+        count = page.content.count(old_str)
+        if count == 0:
+            raise ToolError("正文里没有找到这段原文，可能已被另一个分析员改过；请先用 memory_read 读最新内容（行号不属于正文）")
+        if count > 1:
+            raise ToolError(f"这段原文出现了 {count} 次，请多带一些上下文让它唯一")
+        page.content = page.content.replace(old_str, new_str, 1).strip()
+        if not page.content:
+            raise ToolError("替换后正文为空；要并掉整页请用 memory_mark_merged")
+        _save(page, "update")
     return f"已修改页面「{name}」。"
 
 
 @register(description="修改页面的摘要、标签或关联，只改传入的字段。", args_model=MetaArgs, agents=BOTH)
 @_tool
 def memory_update_meta(name: str, description: str | None = None, tags: list[str] | None = None, related: list[str] | None = None) -> str:
-    page = _load(name)
-    if description is not None:
-        page.description = description.strip()
-    if tags is not None:
-        page.tags = _clean_list(tags)
-    if related is not None:
-        page.related = _clean_list(related)
-    _save(page, "update_meta")
+    with _context().lock:
+        page = _load(name)
+        if description is not None:
+            page.description = description.strip()
+        if tags is not None:
+            page.tags = _clean_list(tags)
+        if related is not None:
+            page.related = _clean_list(related)
+        _save(page, "update_meta")
     return f"已更新页面「{name}」的摘要、标签或关联。"
 
 
@@ -231,11 +236,12 @@ def memory_update_meta(name: str, description: str | None = None, tags: list[str
 def memory_mark_merged(name: str, target: str) -> str:
     if name == target:
         raise ToolError("不能合并到自己")
-    page = _load(name)
-    if MERGED_PATTERN.match(_load(target).content.strip()):
-        raise ToolError(f"目标页「{target}」自己也已被标记合并，请合并到最终页面")
-    page.content = f"已合并到 [[{target}]]"
-    _save(page, "mark_merged")
+    with _context().lock:
+        page = _load(name)
+        if MERGED_PATTERN.match(_load(target).content.strip()):
+            raise ToolError(f"目标页「{target}」自己也已被标记合并，请合并到最终页面")
+        page.content = f"已合并到 [[{target}]]"
+        _save(page, "mark_merged")
     return f"已把「{name}」标记为合并到「{target}」。"
 
 

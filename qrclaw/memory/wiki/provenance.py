@@ -151,24 +151,6 @@ class WikiProvenance:
             self.write(state)
         return captured
 
-    def valid_session_sources(self, session_id: str) -> list[dict]:
-        """按顺序读取指定会话的全部有效聊天来源原文，供做梦拼接被压缩前的完整对话。"""
-        with self.memory._lock:
-            state = self.read_readonly()
-            if session_id in state["session_changes"]:
-                return []
-            items = [
-                deepcopy(s)
-                for s in state["sources"].values()
-                if s.get("session_id") == session_id
-                and s.get("kind", "chat") == "chat"
-                and s.get("state") == "valid"
-                and isinstance(s.get("body"), str)
-                and s["body"].strip()
-            ]
-        items.sort(key=lambda s: (s.get("order", 0), s.get("captured_at", 0)))
-        return items
-
     def invalidate(self, session_id: str, message_ids: set[str] | None = None, *, session_change: dict | None = None) -> None:
         """清除来源正文并排队受影响页面。"""
         with self.memory._lock:

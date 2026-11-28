@@ -1,6 +1,7 @@
 """记忆整理（做梦）：用按剧本调用工具的假模型，验证代码编排的工作流、两个 Agent、检查、切换与放弃。"""
 import json
 import os
+import threading
 import time
 from unittest.mock import MagicMock
 
@@ -177,9 +178,10 @@ def test_failed_organizer_fails_the_dream_but_keeps_the_copy(env):
     assert not (memory.dreams._dir(dream["id"]) / "pages").exists()
 
 
-def test_cancel_stops_before_the_next_step(env):
+def test_cancel_stops_before_the_next_step(env, monkeypatch):
     memory, sessions = env
     seed(memory, sessions)
+    monkeypatch.setattr(memory.dreams.settings, "dream_parallel", 1)  # 每组一个：取消后下一组不再开始
     holder = {}
 
     def first(messages):
@@ -190,6 +192,74 @@ def test_cancel_stops_before_the_next_step(env):
     dream = memory.dreams.run(holder["id"])
     assert dream["status"] == "canceled" and dream["sessions"][0]["status"] == "canceled"
     assert dream["sessions"][1]["status"] == "pending"
+
+
+def test_analyzers_run_in_parallel_groups(env, monkeypatch):
+    """同一组的分析员同时跑；一组全部跑完才开始下一组；给整理员的总结按会话顺序。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    session_file(sessions, "s3", [{"uuid": "e", "role": "user", "content": "部署用 Docker"}], title="部署方式")
+    monkeypatch.setattr(memory.dreams.settings, "dream_parallel", 2)
+    both_started = threading.Barrier(2, timeout=5)
+    finished = []
+
+    def first_group(key):
+        def step(messages):
+            both_started.wait()  # 只有 s1、s2 同时在跑才能过这道关，串行会超时
+            return reply(text=f"{key} 完成")
+        return step
+
+    def third(messages):
+        assert sorted(finished) == ["s1", "s2"], "第二组要等第一组全部跑完"
+        return reply(text="s3 完成")
+
+    class Recording(ScriptedLLM):
+        def chat(self, messages, tools=None, **_):
+            response = super().chat(messages, tools=tools)
+            task = messages[1]["content"]
+            finished.extend(key for key in ("s1", "s2") if key in task and response.content)
+            return response
+    memory.dreams.llm = Recording({"s1": [first_group("s1")], "s2": [first_group("s2")], "s3": [third], "organizer": []})
+    dream = memory.dreams.run(memory.dreams.start(["s1", "s2", "s3"], background=False)["id"])
+    assert dream["status"] == "completed"
+    assert [s["status"] for s in dream["sessions"]] == ["done", "done", "done"]
+    organizer_task = next(m for role, _, m in memory.dreams.llm.seen if role == "organizer")[1]["content"]
+    assert organizer_task.index("s1 完成") < organizer_task.index("s2 完成") < organizer_task.index("s3 完成")
+
+
+def test_parallel_edits_to_one_page_are_not_lost(tmp_path):
+    """两个分析员同时改同一页的不同段落：读改写在锁里完成，两处改动都在。"""
+    pages = tmp_path / "copy"
+    pages.mkdir()
+    shared = dream_tools.DreamToolContext(pages_dir=pages).lock
+    dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages, lock=shared))
+    try:
+        execute("memory_create", json.dumps({"name": "页", "description": "d", "content": "\n".join(f"第{i}段" for i in range(40))}))
+    finally:
+        dream_tools.set_context(None)
+    gate = threading.Barrier(2, timeout=5)
+    results = []
+
+    def analyst(numbers):
+        dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages, lock=shared))
+        try:
+            gate.wait()
+            for i in numbers:
+                results.append(execute("memory_str_replace", json.dumps({"name": "页", "old_str": f"第{i}段", "new_str": f"第{i}段已改"})))
+        finally:
+            dream_tools.set_context(None)
+    threads = [threading.Thread(target=analyst, args=(range(start, 40, 2),)) for start in (0, 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert all(r.startswith("已修改") for r in results) and len(results) == 40
+    dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages))
+    try:
+        content = json.loads(execute("memory_read", json.dumps({"name": "页", "limit": 400})))["content"]
+    finally:
+        dream_tools.set_context(None)
+    assert content.count("已改") == 40
 
 
 def test_max_steps_counts_as_done_and_moves_on(env, monkeypatch):
