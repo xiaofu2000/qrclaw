@@ -29,6 +29,26 @@ def _message_key(message: dict) -> str:
     return hashlib.blake2b(text.encode("utf-8"), digest_size=16).hexdigest()
 
 
+def _without_media(message: dict) -> tuple[dict, int]:
+    """估算前去掉附件和图片：会话消息的 attachments 引用、模型消息里的 image_url 都按固定估算计入，
+    不让 base64 或引用字段本身参与分词。返回 (只剩文字的消息, 附加估算 token)。"""
+    if not isinstance(message, dict):
+        return message, 0
+    extra = 0
+    refs = message.get("attachments")
+    if refs is not None:
+        from qrclaw.attachments import estimate_tokens
+        message = {key: value for key, value in message.items() if key != "attachments"}
+        extra += estimate_tokens(refs if isinstance(refs, list) else [])
+    content = message.get("content")
+    if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") == "image_url" for part in content):
+        from qrclaw.attachments import IMAGE_TOKEN_ESTIMATE
+        texts = [str(part.get("text") or "") for part in content if isinstance(part, dict) and part.get("type") == "text"]
+        extra += IMAGE_TOKEN_ESTIMATE * sum(1 for part in content if isinstance(part, dict) and part.get("type") == "image_url")
+        message = {**message, "content": "\n".join(texts)}
+    return message, extra
+
+
 def _cached_messages_tokens(messages: list[dict]) -> int:
     model = LITELLM_MODEL
     with _cache_lock:
@@ -39,6 +59,8 @@ def _cached_messages_tokens(messages: list[dict]) -> int:
             _base_cache[model] = base
     total = base
     for message in messages:
+        message, extra = _without_media(message)
+        total += extra
         key = (model, _message_key(message))
         with _cache_lock:
             delta = _message_cache.get(key)
@@ -78,5 +100,7 @@ def count_messages_tokens(messages: list[dict], tools: list[dict] | None = None)
         int: token 总数
     """
     if tools:
-        return litellm.token_counter(model=LITELLM_MODEL, messages=messages, tools=tools)
+        stripped = [_without_media(message) for message in messages]
+        return (litellm.token_counter(model=LITELLM_MODEL, messages=[message for message, _ in stripped], tools=tools)
+                + sum(extra for _, extra in stripped))
     return _cached_messages_tokens(messages)

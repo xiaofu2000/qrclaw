@@ -23,6 +23,11 @@ def _session_path(sessions_dir: Path, session_id: str) -> Path:
     return path
 
 
+def session_file_path(sessions_dir: Path, session_id: str) -> Path:
+    """会话文件路径（不保证存在）；会话 ID 不安全时抛 ValueError。"""
+    return _session_path(sessions_dir, session_id)
+
+
 def _normalize_message(message: dict) -> dict:
     if "kind" not in message:
         role = message.get("role")

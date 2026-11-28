@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 from rich.console import Console
 
+from qrclaw import attachments
 from qrclaw.agent import get_memory_integration, run as run_agent
 from qrclaw.cancellation import (
     CancelToken,
@@ -53,6 +54,7 @@ logger = get_logger("qrclaw.server.routes")
 _run_slots = BoundedSemaphore(MAX_CONCURRENT_RUNS)
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 SESSION_MISSING = {FileNotFoundError: (404, "会话不存在")}
+IMAGE_HINT = "对话中包含图片，当前模型可能不支持图片输入；可以换用支持图片的模型，或新建对话后重试"
 
 
 def _sse(data: Any, *, event: str | None = None, event_id: int | None = None) -> str:
@@ -68,6 +70,18 @@ def _latest_user_message(messages: list[dict[str, Any]]) -> dict[str, Any] | Non
 def _latest_user_uuid(messages: list[dict[str, Any]]) -> str | None:
     latest = _latest_user_message(messages)
     return latest.get("uuid") if latest is not None else None
+
+
+def _user_message(content: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
+    """会话里的用户消息：content 保持字符串，附件只存引用。"""
+    return {"role": "user", "content": content, **({"attachments": refs} if refs else {})}
+
+
+def _with_image_hint(message: str, messages: list[dict[str, Any]]) -> str:
+    """对话里有图片时，在失败原因后补一句可能的原因；没有图片时原样返回。"""
+    if IMAGE_HINT in message or not attachments.has_images(messages):
+        return message
+    return f"{message}（{IMAGE_HINT}）"
 
 
 def build_router(workspace: Workspace) -> APIRouter:
@@ -168,8 +182,12 @@ def build_router(workspace: Workspace) -> APIRouter:
         with status_lock:
             ensure_session_idle(session_id)
             session = service.get_session(session_id)
+            latest = _latest_user_message(session.messages)
+            removed_files = attachments.referenced_ids([latest]) if latest is not None and latest.get("uuid") == message_id else set()
             with http_errors({**SESSION_MISSING, ValueError: 409}):
                 service.rewrite_latest_user_turn(session, message_id, None)
+            # 删掉的消息带的附件文件一并清理；仍被更早消息引用的保留。
+            attachments.delete_attachment_files(workspace, session_id, removed_files - attachments.referenced_ids(session.messages))
             failures.pop(session_id, None)
             return with_status(service.describe_session(session))
 
@@ -243,9 +261,18 @@ def build_router(workspace: Workspace) -> APIRouter:
         """执行一次 Agent 对话；流式请求持续发送标准聊天片段。"""
         user_input = _latest_user_text(request.messages)
         if not user_input:
-            raise HTTPException(status_code=400, detail="messages 中缺少 user 内容")
+            raise HTTPException(status_code=400, detail="请输入文字说明后再发送附件" if request.attachment_ids
+                                else "messages 中缺少 user 内容")
         if request.edit_message_id is not None and not request.session_id:
             raise HTTPException(status_code=400, detail="编辑消息需要指定会话 ID")
+        attachment_refs: list[dict[str, Any]] = []
+        if request.attachment_ids:
+            if not request.session_id:
+                raise HTTPException(status_code=400, detail="发送附件需要指定会话 ID")
+            if request.edit_message_id is not None:
+                raise HTTPException(status_code=400, detail="编辑消息时不能更换附件，原消息的附件会保留")
+            with http_errors({attachments.AttachmentError: 400}):
+                attachment_refs = attachments.resolve_attachments(workspace, request.session_id, request.attachment_ids)
 
         with status_lock:
             if request.session_id in runs:
@@ -282,7 +309,7 @@ def build_router(workspace: Workspace) -> APIRouter:
                     except Exception as exc:
                         logger.warning("取消编辑请求时重写末轮消息失败：%s", exc)
             elif _latest_user_uuid(session.messages) == initial_user_uuid:
-                session.add({"role": "user", "content": user_input})
+                session.add(_user_message(user_input, attachment_refs))
 
             reload_session(session)
             if streamed_text:
@@ -343,10 +370,16 @@ def build_router(workspace: Workspace) -> APIRouter:
                         )
                         if request.edit_message_id is not None:
                             kwargs["record_user_message"] = False
+                        if attachment_refs:
+                            kwargs["attachments"] = attachment_refs
                         if on_delta is not None:
                             kwargs["on_delta"] = tracked_delta
                         result = run_agent(**kwargs)
                         token.check()
+                        # 模型调用失败时主循环返回「错误：…」而不抛异常；对话里有图片时按失败处理，让页面显示原因。
+                        if (isinstance(result, str) and result.startswith("错误：") and "LiteLLM" in result
+                                and attachments.has_images(session.messages)):
+                            raise RuntimeError(_with_image_hint(result.removeprefix("错误："), session.messages))
                     finally:
                         if slot_acquired:
                             _run_slots.release()
@@ -364,8 +397,11 @@ def build_router(workspace: Workspace) -> APIRouter:
                     with status_lock:
                         failures.pop(session.session_id, None)
                     raise TaskCancelledError() from exc
+                message = _with_image_hint(str(exc), session.messages)
                 with status_lock:
-                    failures[session.session_id] = str(exc)
+                    failures[session.session_id] = message
+                if message != str(exc):
+                    raise RuntimeError(message) from exc
                 raise
             finally:
                 if token.is_cancelled():

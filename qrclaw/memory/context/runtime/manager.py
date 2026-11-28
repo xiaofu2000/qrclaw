@@ -107,12 +107,18 @@ class ContextManager:
 
     def build_messages(self, role: str, **kwargs) -> list[dict]:
         if role == "react":
-            return build_react_messages(self._get_system_prompt(), self.session.messages)
+            return build_react_messages(self._get_system_prompt(), self.session.messages,
+                                        expand_attachments=self._expand_attachments)
         if role == "router":
             return build_router_messages(self.session.messages, kwargs["route_instruction"])
         if role == "replanner":
             return self._plan.build_replanner_messages(**kwargs)
         raise ValueError(f"未知 role: {role}")
+
+    def _expand_attachments(self, text: str, refs: list[dict]) -> list[dict]:
+        """读取本会话的附件文件，转成发给模型的 content parts。"""
+        from qrclaw.attachments import model_content
+        return model_content(self.workspace, self.session.session_id, text, refs)
 
     def compress_if_needed(self):
         """超过上下文阈值时压缩历史，并保存可续接的进度事件。"""
