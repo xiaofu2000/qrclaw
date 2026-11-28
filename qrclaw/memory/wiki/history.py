@@ -15,7 +15,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from qrclaw.memory.wiki.index import atomic_write
+from qrclaw.memory.fileio import atomic_write, atomic_write_json
 from qrclaw.memory.wiki.page import WikiPage
 
 # 改动者：界面按这些值显示中文名称。
@@ -55,7 +55,7 @@ class WikiHistory:
     def _write(self, data: dict) -> None:
         directory = self._dir(data["name"])
         directory.mkdir(parents=True, exist_ok=True)
-        atomic_write(directory / "index.json", json.dumps(data, ensure_ascii=False, indent=2))
+        atomic_write_json(directory / "index.json", data)
 
     # ── 写入 ──────────────────────────────────────────────────────────────────
 
@@ -130,7 +130,7 @@ class WikiHistory:
         path = self._dir(name) / f"r{revision}.md"
         if not path.exists():
             return entry, None
-        return entry, WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=name)
+        return entry, WikiPage.from_file(path, fallback_name=name)
 
     def removed_pages(self) -> list[dict]:
         """有历史但已不在记忆库里的页面，供"恢复已删除的记忆"使用。"""
@@ -178,5 +178,5 @@ class WikiHistory:
                 for version in data["versions"]:
                     if version["revision"] in gone and version.get("has_content"):
                         version.update(has_content=False, redacted=True, description="")
-                atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
+                atomic_write_json(path, data)
         return count

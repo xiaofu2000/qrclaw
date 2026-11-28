@@ -1,8 +1,8 @@
 """
 LLM service boundary.
 
-New orchestration code should depend on this service instead of importing the
-global provider directly. Existing modules can migrate gradually.
+Orchestration and memory code call the configured provider through this service
+instead of importing the global provider directly.
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ class LLMService:
             messages=messages,
             temperature=kwargs.get("temperature"),
         )
-        return _to_openai_like_response(response, model_name=self.model_name)
+        return _MockOpenAIResponse(response.content or "", self.model_name)
 
     @property
     def model_name(self) -> str:
@@ -99,10 +99,6 @@ class _MockOpenAIResponse:
         self.choices = [_MockChoice(content)]
         self.model = model
         self.usage = _MockUsage()
-
-
-def _to_openai_like_response(response: LLMResponse, model_name: str):
-    return _MockOpenAIResponse(response.content or "", model_name)
 
 
 def get_llm_service() -> LLMService:

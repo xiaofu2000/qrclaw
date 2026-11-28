@@ -100,9 +100,9 @@ class TestWikiQueryIntegration:
         )
 
         assert isinstance(result, WikiQueryResult)
-        assert result.page_count > 0, f"应该召回至少一个页面，实际: {result.page_count}"
+        assert len(result.pages) > 0, f"应该召回至少一个页面，实际: {len(result.pages)}"
         assert "QRClaw" in result.injected_context, "召回内容应包含 QRClaw"
-        print(f"\n✅ WikiQueryNode 召回 {result.page_count} 个页面")
+        print(f"\n✅ WikiQueryNode 召回 {len(result.pages)} 个页面")
         print(f"内容预览:\n{result.injected_context[:200]}...")
 
     def test_wiki_query_node_no_match(self, wiki, temp_memory_dir):
@@ -115,7 +115,7 @@ class TestWikiQueryIntegration:
             messages=[],
         )
 
-        assert result.is_empty, "无匹配时 is_empty 应为 True"
+        assert not result.pages, "无匹配时 pages 应为空"
         assert result.injected_context == "", "无匹配时应返回空字符串"
 
     def test_wiki_select_relevant_pages(self, wiki):

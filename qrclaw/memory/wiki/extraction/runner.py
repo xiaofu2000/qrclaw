@@ -1,5 +1,6 @@
 """记忆提取的写入执行器：调用提取模型，并把结果按来源和版本校验后写入 Wiki。"""
 
+import hashlib
 import time
 from typing import Optional
 from datetime import datetime
@@ -8,6 +9,7 @@ from qrclaw.logger import get_logger
 
 from qrclaw.memory.wiki.extraction.config import ExtractionConfig, DEFAULT_CONFIG
 from qrclaw.memory.wiki.extraction.llm import WikiLLMAnalyzer
+from qrclaw.memory.wiki.extraction.schemas import ExtractionSchema
 
 logger = get_logger("qrclaw.memory.wiki.extraction.runner")
 
@@ -44,7 +46,7 @@ class ExtractionRunner:
 
     # ── LLM 分析 ──────────────────────────────────────────────────────────────
 
-    def analyze_with_llm(self, extraction_data: dict) -> Optional["ExtractionSchema"]:
+    def analyze_with_llm(self, extraction_data: dict) -> Optional[ExtractionSchema]:
         """
         使用 WikiLLMAnalyzer 进行 LLM 分析
 
@@ -77,13 +79,12 @@ class ExtractionRunner:
     def _init_llm_analyzer(self):
         """懒加载初始化 LLM analyzer"""
         from qrclaw.llm_service import get_llm_service
-        from qrclaw.memory.wiki.extraction import WikiLLMAnalyzer
         self.llm_analyzer = WikiLLMAnalyzer(get_llm_service(), self.config,
             schema_rules=(self.wiki_memory.memory_dir / "SCHEMA.md").read_text(encoding="utf-8"))
 
     # ── 批量写入 ──────────────────────────────────────────────────────────────
 
-    def process_extraction_result(self, extraction: "ExtractionSchema", is_current=None, save_page=None,
+    def process_extraction_result(self, extraction: ExtractionSchema, is_current=None, save_page=None,
                                   *, sources: list[dict] | None = None, batch_id: str | None = None,
                                   explicit: bool = False, started_at: float | None = None) -> int:
         """
@@ -146,7 +147,6 @@ class ExtractionRunner:
                     if not any(allowed[key]["role"] == "user" for key in page.source_ids):
                         raise ValueError("不能仅根据助手推测创建记忆")
                     if batch_id:
-                        import hashlib
                         receipt = batch_id + ":" + hashlib.sha256(page.name.encode()).hexdigest()
                     if existing and receipt in existing.applied_batches:
                         continue
@@ -224,7 +224,3 @@ class ExtractionRunner:
             raise RuntimeError(f"Wiki 页面写入失败: {', '.join(failures)}（已写入 {success_count} 个）")
 
         return success_count
-
-
-# ── Schema 类型提示 ──────────────────────────────────────────────────────────
-from qrclaw.memory.wiki.extraction.schemas import ExtractionSchema

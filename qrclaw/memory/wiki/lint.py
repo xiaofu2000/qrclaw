@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from qrclaw.logger import get_logger
+from qrclaw.memory.wiki.page import wiki_links
 
 logger = get_logger("qrclaw.memory.wiki.lint")
 
@@ -91,8 +92,7 @@ class WikiLint:
     用法：
         lint = WikiLint(wiki)          # wiki: WikiMemory 实例
         report = lint.run_all()        # 运行全部检查
-        print(report.quality_score()) # 0-100 分
-        print(report.orphans)          # 孤立页面列表
+        print(report.summary())        # 问题统计与 0-100 分质量评分
     """
 
     def __init__(self, wiki: "WikiMemory"):
@@ -153,22 +153,10 @@ class WikiLint:
         self._backlinks = {p.name: set() for p in self._pages}
 
         for page in self._pages:
-            # 从正文提取 [[页面名]]
-            from qrclaw.memory.wiki.page import wiki_links
-            linked_names = wiki_links(page.content)
-            for linked_name in linked_names:
-                # 尝试模糊匹配（处理大小写、空格差异）
+            # 正文 [[页面名]] 与 related 字段都算关联；尝试模糊匹配（处理大小写、空格差异），
+            # 找不到的链接留给 broken_link_check 处理。
+            for linked_name in wiki_links(page.content) + page.related:
                 matched = self.wiki.fuzzy_find_name(linked_name)
-                if matched:
-                    self._link_graph[page.name].add(matched)
-                    self._backlinks.setdefault(matched, set()).add(page.name)
-                else:
-                    # 记录为无效链接（待 broken_link_check 处理）
-                    pass
-
-            # 同时处理 related 字段的关联
-            for related_name in page.related:
-                matched = self.wiki.fuzzy_find_name(related_name)
                 if matched:
                     self._link_graph[page.name].add(matched)
                     self._backlinks.setdefault(matched, set()).add(page.name)
@@ -367,7 +355,6 @@ class WikiLint:
 
         for page in self._pages:
             # 提取正文中的 [[页面名]]
-            from qrclaw.memory.wiki.page import wiki_links
             linked_names = wiki_links(page.content)
             for linked_name in linked_names:
                 # 检查目标页面是否存在
@@ -412,38 +399,3 @@ class WikiLint:
 
         logger.debug(f"WikiLint: 断链检测完成，发现 {len(issues)} 个断裂/疑似断裂链接")
         return issues
-
-    # ═══════════════════════════════════════════════════════════════════════════
-    # 质量评分
-    # ═══════════════════════════════════════════════════════════════════════════
-
-    def quality_score(self) -> int:
-        """
-        综合上述检查给出 0-100 分质量评分。
-
-        评分维度与权重（伪代码）：
-        - 孤立页面扣分：-5 分/个（最多扣 20 分）
-        - 断裂链接扣分：-3 分/个（最多扣 15 分）
-        - 矛盾页面扣分：-10 分/个（最多扣 30 分）
-        - 完整性加分：每增加 1 个双向引用 +1 分（封顶 5 分）
-        """
-        report = self.run_all()
-        return report.quality_score()
-
-
-# ── 便捷函数 ───────────────────────────────────────────────────────────────────
-
-
-def lint_wiki(wiki: "WikiMemory") -> LintReport:
-    """
-    对 WikiMemory 执行完整质量检查。
-
-    用法：
-        from qrclaw.memory.wiki import WikiMemory, lint_wiki
-        wiki = WikiMemory.for_workspace(Path(".qrclaw/agents/default/memory"))
-        report = lint_wiki(wiki)
-        print(report.quality_score())  # 0-100
-        print(report.orphans)          # 孤立页面列表
-    """
-    linter = WikiLint(wiki)
-    return linter.run_all()
