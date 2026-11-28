@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from pydantic import BaseModel, Field
 from qrclaw.cancellation import TaskCancelledError, check_cancelled, get_cancel_token, terminate_process_tree
 from qrclaw.tools.registry import register
@@ -21,48 +22,32 @@ class RunShellArgs(BaseModel):
     command: str = Field(description="要执行的 shell 命令，例如 ls -la 或 python3 hello.py")
 
 
-def _get_current_agent_id() -> str:
-    """获取当前 Agent ID，从 workspace 取，保证和沙箱配置的 agent_id 一致"""
-    try:
-        from qrclaw.run_context import get_workspace
-        ws = get_workspace()
-        if ws:
-            return ws.agent_id
-    except Exception:
-        pass
-    return "default"
+def _agent_ids() -> tuple[str, str]:
+    """当前 (Agent ID, 沙箱策略 Agent ID)，从 workspace 取，保证和沙箱配置一致；没有工作空间时都是 default。"""
+    from qrclaw.run_context import get_workspace
+    ws = get_workspace()
+    return (ws.agent_id, ws.sandbox_policy_agent_id) if ws else ("default", "default")
 
 
-def _get_workspace_root() -> str:
+def _get_workspace_root() -> str | None:
     """获取工作空间路径"""
-    try:
-        from qrclaw.run_context import get_workspace
-        ws = get_workspace()
-        if ws:
-            return str(ws.root)
-    except Exception:
-        pass
-    return None
+    from qrclaw.run_context import get_workspace
+    ws = get_workspace()
+    return str(ws.root) if ws else None
 
 
 def _is_sandbox_enabled() -> bool:
     """检查是否启用沙箱"""
     from qrclaw.sandbox import is_sandbox_enabled
-    from qrclaw.run_context import get_workspace
-    ws = get_workspace()
-    return is_sandbox_enabled(ws.sandbox_policy_agent_id if ws else _get_current_agent_id())
+    return is_sandbox_enabled(_agent_ids()[1])
 
 
 def _exec_in_sandbox(command: str, cwd: str, timeout: int = 1800) -> str:
     """在沙箱中执行命令"""
     from qrclaw.sandbox import sandbox_manager, ContainerError, SandboxConfig, get_sandbox_config
-    from qrclaw.run_context import get_workspace
 
-    agent_id = _get_current_agent_id()
-    ws = get_workspace()
-    policy_agent_id = ws.sandbox_policy_agent_id if ws else agent_id
+    agent_id, policy_agent_id = _agent_ids()
     config = get_sandbox_config(policy_agent_id) or SandboxConfig(enabled=True)
-    from pathlib import Path
     workspace = Path(cwd).resolve() if cwd else None
 
     try:
