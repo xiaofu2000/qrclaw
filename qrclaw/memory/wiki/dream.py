@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -30,7 +29,7 @@ from filelock import FileLock, Timeout
 from qrclaw.logger import get_logger
 from qrclaw.memory.wiki.dream_agent import DreamCanceled, run_agent
 from qrclaw.memory.wiki.dream_prompts import ANALYZER_SYSTEM, ORGANIZER_SYSTEM, analyzer_task, organizer_task
-from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages
+from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages, message_version
 from qrclaw.memory.wiki.index import atomic_write
 from qrclaw.memory.wiki.page import WikiPage, wiki_links
 from qrclaw.tools import dream_tools
@@ -40,6 +39,13 @@ logger = get_logger("qrclaw.memory.wiki.dream")
 DREAM_ID = re.compile(r"^drm_\d{8}_\d{6}_[0-9a-f]{6}$")
 AGENT_NAME = re.compile(r"^(analyzer-\d{2}|organizer)$")
 ACTIVE = ("pending", "running")
+# Agent 运行结果 → 任务里记录的状态：步数用完也算跑完，其余异常都算失败。
+RUN_STATUS = {"done": "done", "max_steps": "done", "canceled": "canceled"}
+
+
+def _same_content(a: WikiPage, b: WikiPage) -> bool:
+    """正文、摘要、标签、关联都一样，就算没改。"""
+    return (a.content, a.description, a.tags, a.related) == (b.content, b.description, b.tags, b.related)
 
 
 class WikiDreams:
@@ -263,8 +269,7 @@ class WikiDreams:
         if path.exists() and path.resolve().is_relative_to(self.sessions_dir.resolve()):
             data = json.loads(path.read_text(encoding="utf-8"))
             for message in filter_memory_messages(data.get("messages", []) if isinstance(data, dict) else data):
-                version = hashlib.sha256(f"{message['role']}\0{message['content']}".encode()).hexdigest()
-                if (message["uuid"], version) not in seen:
+                if (message["uuid"], message_version(message["role"], message["content"])) not in seen:
                     entries.append((message["role"], message["content"]))
         lines = [f"# 会话：{title or session_id}（{session_id}）", ""]
         lines += [f"[{'用户' if role == 'user' else '助手'}] {body}\n" for role, body in entries]
@@ -311,7 +316,7 @@ class WikiDreams:
         run = self._run_one(dream_id, role=AgentType.DREAM_ANALYZER, name=name, system_prompt=ANALYZER_SYSTEM,
                             task=analyzer_task(session["title"], session["id"], dream["instructions"], dream["deleted_pages"]),
                             transcript=transcript, on_step=lambda r: self._set_session(dream_id, index, steps=r.steps))
-        status = {"done": "done", "max_steps": "done", "canceled": "canceled"}.get(run.status, "failed")
+        status = RUN_STATUS.get(run.status, "failed")
         with self._lock:
             current = self.get(dream_id)
             current["sessions"][index].update(status=status, steps=run.steps, summary=run.summary, error=run.error,
@@ -340,7 +345,7 @@ class WikiDreams:
                 self._save(current)
         run = self._run_one(dream_id, role=AgentType.DREAM_ORGANIZER, name="organizer", system_prompt=ORGANIZER_SYSTEM,
                             task=organizer_task(dream["deleted_pages"], summaries, dream["instructions"]), transcript=None, on_step=on_step)
-        status = {"done": "done", "max_steps": "done", "canceled": "canceled"}.get(run.status, "failed")
+        status = RUN_STATUS.get(run.status, "failed")
         with self._lock:
             current = self.get(dream_id)
             current["organizer"] = {"status": status, "steps": run.steps, "summary": run.summary, "error": run.error,
@@ -417,12 +422,9 @@ class WikiDreams:
             missing = [link for link in dict.fromkeys(page.related + wiki_links(page.content)) if link not in pages]
             if missing:
                 problems.append({"level": "warning", "page": name, "detail": f"引用了不存在的页面：{'、'.join(missing)}"})
-
-        def same(a: WikiPage, b: WikiPage) -> bool:
-            return (a.content, a.description, a.tags, a.related) == (b.content, b.description, b.tags, b.related)
         return {"added": sorted(set(pages) - set(base)),
                 "removed": sorted(set(base) - set(pages) - set(merged)),
-                "changed": sorted(name for name in set(pages) & set(base) if not same(pages[name], base[name])),
+                "changed": sorted(name for name in set(pages) & set(base) if not _same_content(pages[name], base[name])),
                 "merged": merged, "problems": problems, "page_count": len(pages), "base_page_count": len(base)}
 
     # ── 查看 ──────────────────────────────────────────────────────────────────
@@ -497,8 +499,7 @@ class WikiDreams:
                     keep.add(name)
                     continue
                 before = base_pages.get(name)
-                unchanged = before is not None and (before.content, before.description, before.tags, before.related) == (
-                    page.content, page.description, page.tags, page.related)
+                unchanged = before is not None and _same_content(before, page)
                 if unchanged and live.get(name) is not None:
                     keep.add(name)
                     continue

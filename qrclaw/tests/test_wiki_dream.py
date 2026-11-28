@@ -316,6 +316,9 @@ def test_dream_tools_only_touch_the_copy(env, tmp_path):
         assert "出现了 2 次" in execute("memory_str_replace", json.dumps({"name": "页", "old_str": "甲", "new_str": "丙"}))
         assert "超过" in execute("memory_str_replace", json.dumps({"name": "页", "old_str": "乙", "new_str": "长" * 400}))
         assert "不存在" in execute("memory_read", json.dumps({"name": "没有"}))
+        execute("memory_create", json.dumps({"name": "部署", "description": "部署方式", "content": "qrclaw 用 Docker 部署到服务器"}))
+        found = json.loads(execute("memory_search", json.dumps({"query": "Docker 服务器"})))["pages"]
+        assert found[0]["name"] == "部署" and "Docker" in found[0]["snippet"], "多个关键词也要能找到"
         first = json.loads(execute("transcript_read", json.dumps({"limit": 1000})))
         assert first["next_offset"] == 1000
         assert json.loads(execute("transcript_read", json.dumps({"offset": 1000})))["next_offset"] is None

@@ -7,7 +7,6 @@
 import re
 import threading
 from datetime import datetime
-from pathlib import Path
 from typing import Callable, Optional
 from qrclaw.logger import get_logger
 

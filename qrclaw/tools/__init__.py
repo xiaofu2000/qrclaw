@@ -10,7 +10,6 @@ from . import skills
 from . import spawn_agent
 from . import wait_agents
 from . import agent_tools
-from . import dream_tools
 
 __all__ = [
     "get_schemas",

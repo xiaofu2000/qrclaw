@@ -20,10 +20,6 @@ from qrclaw.logger import get_logger
 
 logger = get_logger("qrclaw.memory.wiki.lint")
 
-# ── 正则：匹配 [[页面名]] 链接 ─────────────────────────────────────────────────
-WIKI_LINK_PATTERN = re.compile(r"\[\[([^\[\]]+)\]\]")
-
-
 @dataclass
 class LintIssue:
     """检查发现的问题"""
@@ -54,14 +50,6 @@ class LintReport:
     @property
     def broken_links(self) -> list[LintIssue]:
         return [i for i in self.issues if i.issue_type == "broken_link"]
-
-    @property
-    def error_count(self) -> int:
-        return sum(1 for i in self.issues if i.severity == "error")
-
-    @property
-    def warning_count(self) -> int:
-        return sum(1 for i in self.issues if i.severity == "warning")
 
     # ── 质量评分 ────────────────────────────────────────────────────────────
 

@@ -1,6 +1,5 @@
 """来源、用户确认、撤销、重建、并发及 Web 接口的完整记忆链路测试。"""
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO

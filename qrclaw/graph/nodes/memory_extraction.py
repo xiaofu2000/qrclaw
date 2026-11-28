@@ -118,11 +118,6 @@ class MemoryExtractionNode:
         delay = self.next_delay()
         return delay is not None and delay <= 0
 
-    def check_and_extract(self, messages: list, token_count: int = None, current_round: int = 0) -> bool:
-        """接收新增内容并判断是否到期；不足阈值的内容也会持久化。"""
-        self.collect(messages)
-        return self.should_extract()
-
     def preserve_before_compression(self, messages: list) -> None:
         """压缩丢弃旧消息前保存未处理原文，后台仍按冷却策略整理。"""
         self.collect(messages, preserve=True)

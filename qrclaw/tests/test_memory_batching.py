@@ -18,6 +18,12 @@ from qrclaw.server.session_service import SessionService
 from qrclaw.workspace import Workspace
 
 
+def collect_and_check(node, messages):
+    """收下新增正文，再判断是否到期提取。"""
+    node.collect(messages)
+    return node.should_extract()
+
+
 @pytest.fixture(autouse=True)
 def provide_fake_source_references(monkeypatch):
     """旧假模型迁移到来源协议；未知或显式来源保持原样供独立测试检查。"""
@@ -181,10 +187,10 @@ def test_long_conversation_and_tool_filter_share_same_body(tmp_path, virtual_tim
         {"role": "user", "uuid": "u", "content": "有效事实"},
         {"role": "assistant", "uuid": "a", "content": "已经确认"},
     ]
-    assert not node.check_and_extract(messages, 999999)
+    assert not collect_and_check(node, messages)
     assert node.get_stats()["pending_tokens"] == 2
     messages[-1]["content"] = "确" * 30
-    assert node.check_and_extract(messages, 0)
+    assert collect_and_check(node, messages)
     assert node.flush_pending() == 1
     text = analyzer.analyze.call_args.args[1]
     assert "有效事实" in text
@@ -207,7 +213,7 @@ def test_completed_progress_survives_restart(tmp_path, virtual_time, needs_updat
     resumed_analyzer = _analyzer()
     resumed = MemoryExtractionNode(WikiMemory(workspace.memory_dir), llm_analyzer=resumed_analyzer,
         session=Session(workspace.sessions_dir, session.session_id))
-    assert not resumed.check_and_extract(session.messages, 100000)
+    assert not collect_and_check(resumed, session.messages)
     assert resumed.get_pending_count() == 0
     assert resumed.flush_pending() == 0
     resumed_analyzer.analyze.assert_not_called()

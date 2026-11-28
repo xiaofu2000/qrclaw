@@ -35,10 +35,6 @@ logger = get_logger("qrclaw.memory.wiki.selector")
 # 默认保留的对话轮数
 DEFAULT_CONVERSATION_ROUNDS = 3
 
-# 过滤工具调用的角色
-TOOL_ROLES = {"tool", "assistant"}  # assistant 可能包含 tool_calls
-
-
 def _format_conversation_history(
     messages: list[dict],
     keep_rounds: int = DEFAULT_CONVERSATION_ROUNDS,

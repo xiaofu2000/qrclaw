@@ -1,6 +1,5 @@
 """主 Agent 的按需 Wiki 搜索、分页读取、主动记忆和质量检查工具。"""
 import json
-import re
 import threading
 
 from pydantic import BaseModel, Field

@@ -10,7 +10,7 @@ import time
 import uuid
 
 from qrclaw.memory.wiki.index import atomic_write
-from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages
+from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages, message_version
 from qrclaw.memory.wiki.page import wiki_links
 
 _COMPACT_AUTO_THRESHOLD = 1500
@@ -124,7 +124,7 @@ class WikiProvenance:
             current = filter_memory_messages(messages)
             last_user_index = next((i for i in range(len(current) - 1, -1, -1) if current[i]["role"] == "user"), len(current))
             for index, message in enumerate(current):
-                version = hashlib.sha256(f"{message['role']}\0{message['content']}".encode()).hexdigest()
+                version = message_version(message["role"], message["content"])
                 source_id = hashlib.sha256(f"{session_id}\0{message['uuid']}\0{version}".encode()).hexdigest()
                 existing = state["sources"].get(source_id)
                 if existing and existing["state"] != "valid":
@@ -182,7 +182,7 @@ class WikiProvenance:
         self.memory.repair_worker.resume()
 
     def _referenced_source_ids(self, state: dict) -> set[str]:
-        """收集当前所有页面（含待修复页）和单页历史版本正在引用的来源 ID。"""
+        """收集当前所有页面和待修复任务正在引用的来源 ID（不含历史版本：回退时找不到的来源会转成用户确认来源）。"""
         referenced: set[str] = set()
         pages_root = self.memory.pages_dir.resolve()
         for md_file in self.memory.pages_dir.glob("*.md"):

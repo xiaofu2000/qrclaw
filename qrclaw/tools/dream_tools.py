@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from qrclaw.memory.wiki.index import atomic_write
 from qrclaw.memory.wiki.page import WikiPage, page_path
+from qrclaw.memory.wiki.search_ranker import rank_documents
 from qrclaw.tools.registry import AgentType, register
 
 _local = threading.local()
@@ -171,19 +172,16 @@ def memory_read(name: str, offset: int = 0, limit: int = 200) -> str:
 @register(description="按关键词在副本里找页面，返回名称、摘要和命中片段。", args_model=SearchArgs, agents=BOTH)
 @_tool
 def memory_search(query: str, limit: int = 10) -> str:
-    needle = query.casefold()
+    from qrclaw.memory.wiki.wiki_memory import WikiMemory
+    pages = [page for path in sorted(_context().pages_dir.glob("*.md"))
+             if (page := WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)) is not None]
+    # 和记忆库检索用同一套中英混合 BM25 排序，多个关键词也能找到，按相关度排。
     hits = []
-    for path in sorted(_context().pages_dir.glob("*.md")):
-        page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)
-        if page is None:
-            continue
-        text = " ".join([page.name, page.description, *page.tags, page.content]).casefold()
-        if needle in text:
-            at = page.content.casefold().find(needle)
-            snippet = page.content[max(0, at - 60):at + 120] if at >= 0 else page.content[:120]
-            hits.append({"name": page.name, "description": page.description, "snippet": snippet})
-        if len(hits) >= limit:
-            break
+    for entry in rank_documents(query, pages, WikiMemory._page_search_fields, limit=limit):
+        page, folded = entry.item, entry.item.content.casefold()
+        at = next((i for term in (query, *query.split()) if (i := folded.find(term.casefold())) >= 0), -1)
+        snippet = page.content[max(0, at - 60):at + 120] if at >= 0 else page.content[:120]
+        hits.append({"name": page.name, "description": page.description, "snippet": snippet})
     return json.dumps({"query": query, "pages": hits}, ensure_ascii=False)
 
 

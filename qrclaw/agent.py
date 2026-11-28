@@ -8,7 +8,6 @@ agent.py —— agent 入口 + 工具函数
 """
 import asyncio
 import atexit
-import json
 from typing import Callable
 from rich.console import Console
 from qrclaw.cancellation import (
@@ -19,7 +18,6 @@ from qrclaw.cancellation import (
     register_sub_agent_token,
     unregister_sub_agent_token,
 )
-from qrclaw.providers.base import LLMResponse
 from qrclaw.memory.context.session import Session, status_event
 from qrclaw.workspace import Workspace
 from qrclaw.logger import get_logger
@@ -52,10 +50,6 @@ def get_agent_depth() -> int:
 def is_sub_agent() -> bool:
     return get_agent_depth() > 0
 
-def get_agent_id() -> str | None:
-    ws = get_workspace()
-    return ws.agent_id if ws else None
-
 
 # ── 当前线程的 Extractor ──────────────────────────────────────────────
 from typing import TYPE_CHECKING
@@ -69,28 +63,6 @@ def register_extractor(extractor: "MemoryExtractionNode") -> None:
 def get_extractor() -> "MemoryExtractionNode | None":
     """工具层获取当前 extractor"""
     return getattr(_thread_local, "extractor", None)
-
-
-# ── 工具函数 ─────────────────────────────────────────────────────────
-
-def _dump_assistant_msg(response: LLMResponse) -> dict:
-    """把 LLMResponse 转成可存入 session 的 assistant 消息 dict"""
-    msg: dict = {"role": "assistant", "content": response.content or ""}
-    if response.reasoning_content:
-        msg["reasoning_content"] = response.reasoning_content
-    if response.tool_calls:
-        tc_list = []
-        for tc in response.tool_calls:
-            entry = {
-                "id": tc.id,
-                "type": "function",
-                "function": {"name": tc.name, "arguments": tc.arguments},
-            }
-            if tc.thought_signature:
-                entry["__thought_signature__"] = tc.thought_signature
-            tc_list.append(entry)
-        msg["tool_calls"] = tc_list
-    return msg
 
 
 from qrclaw.graph.runner import GraphRunner

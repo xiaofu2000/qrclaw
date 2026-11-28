@@ -10,7 +10,6 @@
 """
 
 import yaml
-from pathlib import Path
 from typing import Any
 from qrclaw.home import qrclaw_home
 from qrclaw.logger import get_logger
@@ -222,12 +221,3 @@ def set_config(key: str, value: Any):
     target[keys[-1]] = value
     _write_config(config)
 
-
-def get_config_path() -> Path:
-    """获取配置文件路径"""
-    return CONFIG_FILE
-
-
-def get_config_dir() -> Path:
-    """获取配置目录路径"""
-    return CONFIG_DIR

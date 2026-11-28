@@ -1,9 +1,6 @@
-import os
-import time
-from typing import Optional, Dict, Any, List
-from qrclaw.web_search.types import WebSearchResponse, SearchResult, WebSearchProvider
+from typing import Optional
+from qrclaw.web_search.types import WebSearchResponse
 from qrclaw.web_search.provider_registry import list_providers, get_provider
-from qrclaw.config import TAVILY_API_KEY
 from qrclaw.logger import get_logger
 
 logger = get_logger("qrclaw.web_search.runtime")
