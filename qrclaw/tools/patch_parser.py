@@ -31,8 +31,10 @@ Usage:
 import difflib
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Any, Dict
+from typing import List, Optional, Tuple, Any
 from enum import Enum
+
+from qrclaw.tools.fuzzy_match import count_occurrences, fuzzy_find_and_replace
 
 
 @dataclass
@@ -43,7 +45,6 @@ class PatchResult:
     files_modified: List[str] = field(default_factory=list)
     files_created: List[str] = field(default_factory=list)
     files_deleted: List[str] = field(default_factory=list)
-    lint: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
 
 
@@ -76,6 +77,16 @@ class PatchOperation:
     new_path: Optional[str] = None  # For move operations
     hunks: List[Hunk] = field(default_factory=list)
     content: Optional[str] = None  # For add file operations
+
+
+def _hunk_texts(hunk: Hunk) -> Tuple[List[str], List[str]]:
+    """Split a hunk into (search_lines, replace_lines).
+
+    Search = context + removed lines; replace = context + added lines.
+    """
+    search_lines = [l.content for l in hunk.lines if l.prefix in (' ', '-')]
+    replace_lines = [l.content for l in hunk.lines if l.prefix in (' ', '+')]
+    return search_lines, replace_lines
 
 
 def parse_v4a_patch(patch_content: str) -> Tuple[List[PatchOperation], Optional[str]]:
@@ -112,13 +123,17 @@ def parse_v4a_patch(patch_content: str) -> Tuple[List[PatchOperation], Optional[
         end_idx = len(lines)
 
     # Parse operations between boundaries
-    i = start_idx + 1
     current_op: Optional[PatchOperation] = None
     current_hunk: Optional[Hunk] = None
 
-    while i < end_idx:
-        line = lines[i]
+    def flush() -> None:
+        """Save the operation being parsed (with its last non-empty hunk)."""
+        if current_op:
+            if current_hunk and current_hunk.lines:
+                current_op.hunks.append(current_hunk)
+            operations.append(current_op)
 
+    for line in lines[start_idx + 1:end_idx]:
         # Check for file operation markers
         update_match = re.match(r'\*\*\*\s*Update\s+File:\s*(.+)', line)
         add_match = re.match(r'\*\*\*\s*Add\s+File:\s*(.+)', line)
@@ -126,12 +141,7 @@ def parse_v4a_patch(patch_content: str) -> Tuple[List[PatchOperation], Optional[
         move_match = re.match(r'\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)', line)
 
         if update_match:
-            # Save previous operation
-            if current_op:
-                if current_hunk and current_hunk.lines:
-                    current_op.hunks.append(current_hunk)
-                operations.append(current_op)
-
+            flush()
             current_op = PatchOperation(
                 operation=OperationType.UPDATE,
                 file_path=update_match.group(1).strip()
@@ -139,11 +149,7 @@ def parse_v4a_patch(patch_content: str) -> Tuple[List[PatchOperation], Optional[
             current_hunk = None
 
         elif add_match:
-            if current_op:
-                if current_hunk and current_hunk.lines:
-                    current_op.hunks.append(current_hunk)
-                operations.append(current_op)
-
+            flush()
             current_op = PatchOperation(
                 operation=OperationType.ADD,
                 file_path=add_match.group(1).strip()
@@ -151,31 +157,21 @@ def parse_v4a_patch(patch_content: str) -> Tuple[List[PatchOperation], Optional[
             current_hunk = Hunk()
 
         elif delete_match:
-            if current_op:
-                if current_hunk and current_hunk.lines:
-                    current_op.hunks.append(current_hunk)
-                operations.append(current_op)
-
-            current_op = PatchOperation(
+            flush()
+            operations.append(PatchOperation(
                 operation=OperationType.DELETE,
                 file_path=delete_match.group(1).strip()
-            )
-            operations.append(current_op)
+            ))
             current_op = None
             current_hunk = None
 
         elif move_match:
-            if current_op:
-                if current_hunk and current_hunk.lines:
-                    current_op.hunks.append(current_hunk)
-                operations.append(current_op)
-
-            current_op = PatchOperation(
+            flush()
+            operations.append(PatchOperation(
                 operation=OperationType.MOVE,
                 file_path=move_match.group(1).strip(),
                 new_path=move_match.group(2).strip()
-            )
-            operations.append(current_op)
+            ))
             current_op = None
             current_hunk = None
 
@@ -208,13 +204,8 @@ def parse_v4a_patch(patch_content: str) -> Tuple[List[PatchOperation], Optional[
                 # Treat as context line (implicit space prefix)
                 current_hunk.lines.append(HunkLine(' ', line))
 
-        i += 1
-
     # Don't forget the last operation
-    if current_op:
-        if current_hunk and current_hunk.lines:
-            current_op.hunks.append(current_hunk)
-        operations.append(current_op)
+    flush()
 
     # Validate the parsed result
     if not operations:
@@ -236,19 +227,6 @@ def parse_v4a_patch(patch_content: str) -> Tuple[List[PatchOperation], Optional[
     return operations, None
 
 
-def _count_occurrences(text: str, pattern: str) -> int:
-    """Count non-overlapping occurrences of *pattern* in *text*."""
-    count = 0
-    start = 0
-    while True:
-        pos = text.find(pattern, start)
-        if pos == -1:
-            break
-        count += 1
-        start = pos + 1
-    return count
-
-
 def _validate_operations(
     operations: List[PatchOperation],
     file_ops: Any,
@@ -261,9 +239,6 @@ def _validate_operations(
     For UPDATE operations, hunks are simulated in order so that later
     hunks validate against post-earlier-hunk content (matching apply order).
     """
-    # Deferred import: breaks the patch_parser ↔ fuzzy_match circular dependency
-    from qrclaw.tools.fuzzy_match import fuzzy_find_and_replace
-
     errors: List[str] = []
 
     for op in operations:
@@ -275,11 +250,11 @@ def _validate_operations(
 
             simulated = read_result.content
             for hunk in op.hunks:
-                search_lines = [l.content for l in hunk.lines if l.prefix in (' ', '-')]
+                search_lines, replace_lines = _hunk_texts(hunk)
                 if not search_lines:
                     # Addition-only hunk: validate context hint uniqueness
                     if hunk.context_hint:
-                        occurrences = _count_occurrences(simulated, hunk.context_hint)
+                        occurrences = count_occurrences(simulated, hunk.context_hint)
                         if occurrences == 0:
                             errors.append(
                                 f"{op.file_path}: addition-only hunk context hint "
@@ -294,7 +269,6 @@ def _validate_operations(
                     continue
 
                 search_pattern = '\n'.join(search_lines)
-                replace_lines = [l.content for l in hunk.lines if l.prefix in (' ', '+')]
                 replacement = '\n'.join(replace_lines)
 
                 new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
@@ -352,9 +326,6 @@ def apply_v4a_operations(operations: List[PatchOperation],
     Returns:
         PatchResult with results of all operations
     """
-    # Import here to avoid circular imports
-    # PatchResult is defined in this module
-
     # ---- Phase 1: validate ----
     validation_errors = _validate_operations(operations, file_ops)
     if validation_errors:
@@ -408,13 +379,6 @@ def apply_v4a_operations(operations: List[PatchOperation],
         except Exception as e:
             errors.append(f"Error processing {op.file_path}: {str(e)}")
 
-    # Run lint on all modified/created files
-    lint_results = {}
-    for f in files_modified + files_created:
-        if hasattr(file_ops, '_check_lint'):
-            lint_result = file_ops._check_lint(f)
-            lint_results[f] = lint_result.to_dict()
-
     combined_diff = '\n'.join(all_diffs)
 
     if errors:
@@ -424,7 +388,6 @@ def apply_v4a_operations(operations: List[PatchOperation],
             files_modified=files_modified,
             files_created=files_created,
             files_deleted=files_deleted,
-            lint=lint_results if lint_results else None,
             error="Apply phase failed (state may be inconsistent — run `git diff` to assess):\n"
                   + "\n".join(f"  • {e}" for e in errors),
         )
@@ -435,7 +398,6 @@ def apply_v4a_operations(operations: List[PatchOperation],
         files_modified=files_modified,
         files_created=files_created,
         files_deleted=files_deleted,
-        lint=lint_results if lint_results else None,
     )
 
 
@@ -493,9 +455,6 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> Tuple[bool, str]:
 
 def _apply_update(op: PatchOperation, file_ops: Any) -> Tuple[bool, str]:
     """Apply an update file operation."""
-    # Deferred import: breaks the patch_parser ↔ fuzzy_match circular dependency
-    from qrclaw.tools.fuzzy_match import fuzzy_find_and_replace
-
     # Read current content — raw so no line-number prefixes or per-line truncation
     read_result = file_ops.read_file_raw(op.file_path)
 
@@ -508,19 +467,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> Tuple[bool, str]:
     new_content = current_content
 
     for hunk in op.hunks:
-        # Build search pattern from context and removed lines
-        search_lines = []
-        replace_lines = []
-
-        for line in hunk.lines:
-            if line.prefix == ' ':
-                search_lines.append(line.content)
-                replace_lines.append(line.content)
-            elif line.prefix == '-':
-                search_lines.append(line.content)
-            elif line.prefix == '+':
-                replace_lines.append(line.content)
-
+        search_lines, replace_lines = _hunk_texts(hunk)
         if search_lines:
             search_pattern = '\n'.join(search_lines)
             replacement = '\n'.join(replace_lines)
@@ -555,7 +502,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> Tuple[bool, str]:
             # Insert at the location indicated by the context hint, or at end of file.
             insert_text = '\n'.join(replace_lines)
             if hunk.context_hint:
-                occurrences = _count_occurrences(new_content, hunk.context_hint)
+                occurrences = count_occurrences(new_content, hunk.context_hint)
                 if occurrences == 0:
                     # Hint not found — append at end as a safe fallback
                     new_content = new_content.rstrip('\n') + '\n' + insert_text + '\n'
