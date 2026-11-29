@@ -56,7 +56,8 @@ const trimmed = (value: number, digits: number) => String(Number(value.toFixed(d
 /** 粗略的大数：不到 1 万照写（取整到百），以上写成「3.8 万」「93 万」「1.2 亿」。 */
 export function roughText(value?: number) {
   const number = Math.max(0, value || 0)
-  if (number >= 1e8) return `${trimmed(number / 1e8, 1)} 亿`
+  // 先按「万」取整再判断：9999.9999 万会进位成 10000 万，这时也要写成亿。
+  if (number >= 1e8 || Math.round(number / 1e4) >= 1e4) return `${trimmed(number / 1e8, 1)} 亿`
   if (number >= 1e4) return `${trimmed(number / 1e4, number >= 1e6 ? 0 : 1)} 万`
   return numberText(number >= 1000 ? Math.round(number / 100) * 100 : Math.round(number))
 }

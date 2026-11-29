@@ -270,6 +270,7 @@ test('历史列表显示部分完成的原因；旧记录没有 partial_reason �
 
 test('文字：粗略数字、大小、状态和整理员「没整理完」的标签', () => {
   const { roughText, bytesText, shareText, dreamStatusText, agentStatusLabels } = loadModule('src/features/memory/dream/dreamText.ts')
+  assert.deepEqual([99_994_999, 99_999_999, 100_000_000].map(roughText), ['9999 万', '1 亿', '1 亿'], '接近 1 亿时不会写成 10000 万')
   assert.deepEqual([930000, 194000, 38000, 52000, 485000, 1234567, 250000000, 8460, 640, 0, undefined].map(roughText),
     ['93 万', '19.4 万', '3.8 万', '5.2 万', '48.5 万', '123 万', '2.5 亿', '8,500', '640', '0', '0'])
   assert.deepEqual([108883, 307200, 5300, 900, 3 * 1024 * 1024 + 300000, 0].map(bytesText), ['106 KB', '300 KB', '5.2 KB', '900 字节', '3.3 MB', '0 字节'])
