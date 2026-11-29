@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createDreamApi, type DreamApiClient } from './dreamApi'
 import { isActive } from './dreamText'
-import type { DreamApplyPreview, DreamCandidate, DreamDetail, DreamPage, DreamSteps, DreamSummary } from './types'
+import type { DreamApplyPreview, DreamCandidate, DreamDetail, DreamPage, DreamPreflight, DreamSteps, DreamSummary } from './types'
 
 /** new：发起新的整理；detail：查看某一次整理；history：以前的整理任务。 */
 export type DreamMode = 'new' | 'detail' | 'history'
@@ -9,6 +9,8 @@ export type DreamMode = 'new' | 'detail' | 'history'
 export type StepsState = 'idle' | 'loading' | 'missing' | 'ready'
 type Failure = Error & { status?: number; name?: string }
 const POLL_MS = 2000
+/** 勾选变化后等这么久再预检，连续勾选只发最后一次。 */
+const PREFLIGHT_DELAY_MS = 300
 const isAbort = (failure: unknown) => (failure as Failure)?.name === 'AbortError'
 const message = (failure: unknown) => String((failure as Failure)?.message ?? failure)
 
@@ -24,6 +26,8 @@ export function useDreamWorkspace(client: DreamApiClient, visible: boolean, acti
   const [mode, setMode] = useState<DreamMode>('new')
   const [candidates, setCandidates] = useState<DreamCandidate[] | null>(null)
   const [picked, setPicked] = useState<string[]>([])
+  /** 预检结果连同它对应的勾选（key）；result 为 null 表示没读到。勾选变了、新结果没回来之前先留着旧结果，页面不跳。 */
+  const [preflight, setPreflight] = useState<{ key: string; result: DreamPreflight | null } | null>(null)
   const [instructions, setInstructions] = useState('')
   const [history, setHistory] = useState<DreamSummary[] | null>(null)
   const [showArchived, setShowArchived] = useState(false)
@@ -47,6 +51,8 @@ export function useDreamWorkspace(client: DreamApiClient, visible: boolean, acti
   const onChangedRef = useRef(onChanged)
   onChangedRef.current = onChanged
   const live = visible && open
+  const pickedKey = picked.join('\n')
+  const candidatesReady = candidates !== null
 
   /** 以前的整理任务；打开面板、切换或放弃之后重新读取。 */
   useEffect(() => {
@@ -66,6 +72,19 @@ export function useDreamWorkspace(client: DreamApiClient, visible: boolean, acti
     }, failure => { if (!isAbort(failure)) setError(message(failure)) })
     return () => controller.abort()
   }, [api, live, mode, candidateKey])
+
+  /** 发起页的预检：候选会话读到后、勾选变化后稍等一下再读，旧请求和没到时间的请求都取消；读不到只是不显示预估，不挡发起。 */
+  useEffect(() => {
+    if (!live || mode !== 'new' || !candidatesReady) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      api.preflight(pickedKey ? pickedKey.split('\n') : [], controller.signal).then(
+        result => setPreflight({ key: pickedKey, result }),
+        failure => { if (!isAbort(failure)) setPreflight({ key: pickedKey, result: null }) })
+    }, PREFLIGHT_DELAY_MS)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [api, live, mode, candidatesReady, pickedKey])
+  const preflightLoading = live && mode === 'new' && preflight?.key !== pickedKey
 
   /** 正在查看的整理：读详情和打开的那个 Agent 的过程记录；还在进行就每 2 秒续查，页面隐藏或离开时停止。 */
   useEffect(() => {
@@ -122,15 +141,16 @@ export function useDreamWorkspace(client: DreamApiClient, visible: boolean, acti
     setOpen(true)
     if (active && isActive(active)) viewDream(active.id)
   }
-  function closePanel() { setOpen(false); setPreview(null) }
+  function closePanel() { setOpen(false); setPreview(null); setPreflight(null) }
   function showNew() { setMode('new'); setError(''); setNotice(''); setConflictId(''); setCandidateKey(value => value + 1) }
-  function showHistory() { setMode('history'); setError(''); setListKey(value => value + 1) }
+  function showHistory() { setMode('history'); setError(''); setPreflight(null); setListKey(value => value + 1) }
   /** 查看某一次整理；换了一次就清掉上一次的过程和页面对比。 */
   function viewDream(id: string) {
     setMode('detail')
     setError('')
     setConflictId('')
     setPreview(null)
+    setPreflight(null)
     if (id !== dreamId) {
       wasActive.current = false
       setDreamId(id); setDetail(null); setAgent(''); setSteps(null); setStepsState('idle'); setPageName(''); setPage(null)
@@ -163,7 +183,7 @@ export function useDreamWorkspace(client: DreamApiClient, visible: boolean, acti
     }
   }
 
-  /** 发起整理；已经有一次在跑时（409）提示原因，并给出去查看那一次的入口。 */
+  /** 发起整理；已经有一次在跑时（409）提示原因，并给出去查看那一次的入口；记忆库太大（400）时显示后端给的原因。 */
   function start() {
     return mutate(async () => {
       const started = await api.start(picked, instructions.trim())
@@ -222,6 +242,7 @@ export function useDreamWorkspace(client: DreamApiClient, visible: boolean, acti
 
   return { open, openPanel, closePanel, mode, showNew, showHistory, viewDream, active,
     candidates, picked, togglePick, pickAll, instructions, setInstructions, start, conflictId,
+    preflight: preflight?.result ?? null, preflightLoading,
     history, showArchived, setShowArchived, dreamId, detail, agent, openAgent, closeAgent, steps, stepsState,
     pageName, page, openPage, closePage, preview, prepareApply, cancelApply, confirmApply, archive, cancel,
     error, notice, mutating }
