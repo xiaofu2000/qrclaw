@@ -79,8 +79,8 @@ export function useDreamWorkspace(client: DreamApiClient, visible: boolean, acti
     const controller = new AbortController()
     const timer = setTimeout(() => {
       api.preflight(pickedKey ? pickedKey.split('\n') : [], controller.signal).then(
-        result => setPreflight({ key: pickedKey, result }),
-        failure => { if (!isAbort(failure)) setPreflight({ key: pickedKey, result: null }) })
+        result => { if (!controller.signal.aborted) setPreflight({ key: pickedKey, result }) },
+        failure => { if (!isAbort(failure) && !controller.signal.aborted) setPreflight({ key: pickedKey, result: null }) })
     }, PREFLIGHT_DELAY_MS)
     return () => { clearTimeout(timer); controller.abort() }
   }, [api, live, mode, candidatesReady, pickedKey])

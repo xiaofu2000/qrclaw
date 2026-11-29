@@ -1,13 +1,18 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { loadModule, hookRuntime } = require('./helpers/load.cjs')
+const { loadModule, hookRuntime, deferred } = require('./helpers/load.cjs')
 
 const failure = (status, message) => Object.assign(new Error(message), { status })
 const summary = dream => ({ ...dream, session_count: dream.sessions.length })
+const preflightOk = { level: 'ok', messages: [], store: { pages: 21, bytes: 108883, tokens: 38000 },
+  limits: { warn_pages: 60, warn_bytes: 307200, max_tokens: 194000, context_tokens: 485000 }, sessions: { count: 2, tokens: 52000 }, estimate: { input_tokens: 930000 } }
 
-/** 假的做梦接口：按路径和方法分发，记录每次请求，状态可以在测试里直接改。 */
+/**
+ * 假的做梦接口：按路径和方法分发，记录每次请求，状态可以在测试里直接改。
+ * fake.preflight 是预检结果，preflightError / startError 让预检或发起失败，gate 让预检先挂着不回；signals 记下每次预检的取消信号。
+ */
 function server() {
-  const dreams = {}, steps = {}, pages = {}, calls = []
+  const dreams = {}, steps = {}, pages = {}, calls = [], signals = []
   const candidates = [
     { id: 's1', title: '注释语言', updated_at: '2026-11-27T10:00:00', message_count: 4, selected: true },
     { id: 's2', title: '部署方式', updated_at: '2026-11-26T10:00:00', message_count: 2, selected: true },
@@ -28,10 +33,17 @@ function server() {
     const parts = route.slice('/v1/wiki/dreams'.length).split('/').filter(Boolean).map(decodeURIComponent)
     if (!parts.length && method === 'POST') {
       if (active()) throw failure(409, '已有一次记忆整理正在进行')
+      if (fake.startError) throw fake.startError
       return structuredClone(make('drm_new', body.session_ids, { instructions: body.instructions }))
     }
     if (!parts.length) return { items: Object.values(dreams).filter(d => query.includes('include_archived') || !d.archived_at).map(summary) }
     if (parts[0] === 'candidates') return { items: structuredClone(candidates) }
+    if (parts[0] === 'preflight' && method === 'POST') {
+      signals.push(init.signal)
+      if (fake.gate) await fake.gate.promise
+      if (fake.preflightError) throw fake.preflightError
+      return structuredClone({ ...fake.preflight, sessions: { count: body.session_ids.length, tokens: 26000 * body.session_ids.length } })
+    }
     const dream = dreams[parts[0]]
     if (!dream) throw failure(404, '没有这次记忆整理')
     if (!parts[1]) return structuredClone(dream)
@@ -43,7 +55,10 @@ function server() {
     if (parts[1] === 'archive') { dream.archived_at = '2026-11-28T11:00:00'; return structuredClone(dream) }
     throw failure(404, `未知接口 ${path}`)
   }
-  return { dreams, steps, pages, calls, make, client: { request } }
+  const fake = { dreams, steps, pages, calls, signals, make, client: { request }, preflight: preflightOk, preflightError: null, startError: null, gate: null,
+    /** 发出过的预检请求体里的会话。 */
+    preflights: () => calls.filter(([method, path]) => method === 'POST' && path === '/v1/wiki/dreams/preflight').map(([, , body]) => body.session_ids) }
+  return fake
 }
 
 /** 驱动真实 Hook：控制定时器、页面可见性和网络完成时机。 */
@@ -210,5 +225,82 @@ test('写操作只发一次：连点开始整理不会重复发起', async () =>
   let view = hook.render(); view.openPanel(); view = await hook.flush()
   await Promise.all([view.start(), view.start()]); await hook.flush()
   assert.equal(api.calls.filter(([method]) => method === 'POST').length, 1)
+  hook.close()
+})
+
+test('发起页：候选会话读到后稍等再预检，勾选变化重新读，连续勾选只发最后一次', async () => {
+  const api = server(), hook = workspace(api.client)
+  let view = hook.render(); view.openPanel(); view = await hook.flush()
+  assert.equal(view.preflight, null); assert.equal(view.preflightLoading, true, '还没回来时显示正在检查')
+  assert.deepEqual([...hook.timers.values()].map(t => t.delay), [300])
+  assert.deepEqual(api.preflights(), [], '先等一下再读')
+  view = await hook.poll()
+  assert.deepEqual(api.preflights(), [['s1', 's2']])
+  assert.equal(view.preflight.level, 'ok'); assert.equal(view.preflight.estimate.input_tokens, 930000); assert.equal(view.preflightLoading, false)
+
+  view.togglePick('s2'); view = hook.render(); view.togglePick('s3'); view = hook.render(); view.pickAll(true); view = hook.render()
+  assert.equal(hook.timers.size, 1, '连续勾选只留最后一次')
+  assert.equal(view.preflightLoading, true); assert.equal(view.preflight.sessions.count, 2, '新结果回来前先留着旧结果')
+  view = await hook.poll()
+  assert.deepEqual(api.preflights(), [['s1', 's2'], ['s1', 's2', 's3']])
+  assert.equal(view.preflight.sessions.count, 3); assert.equal(view.preflightLoading, false)
+  view.pickAll(false); view = hook.render(); view = await hook.poll()
+  assert.deepEqual(api.preflights().at(-1), [], '一个都不勾也照样预检')
+  assert.ok(api.calls.every(([method, path]) => method === 'GET' || path === '/v1/wiki/dreams/preflight'), '只读，不发起')
+  hook.close()
+})
+
+test('预检：勾选变了就取消还没回来的旧请求，旧结果不会覆盖新结果', async () => {
+  const api = server(), hook = workspace(api.client)
+  let view = hook.render(); view.openPanel(); view = await hook.flush()
+  api.gate = deferred()
+  view = await hook.poll()
+  assert.equal(api.signals.length, 1); assert.equal(api.signals[0].aborted, false)
+  view.togglePick('s2'); view = hook.render()
+  assert.equal(api.signals[0].aborted, true, '旧请求被取消')
+  const gate = api.gate; api.gate = null; gate.resolve(); view = await hook.flush()
+  assert.equal(view.preflight, null, '被取消的旧结果不采用'); assert.equal(view.preflightLoading, true)
+  view = await hook.poll()
+  assert.deepEqual(api.preflights().at(-1), ['s1']); assert.equal(view.preflight.sessions.count, 1); assert.equal(view.preflightLoading, false)
+  hook.close()
+})
+
+test('预检读不到时不挡发起：不显示报错，结果置空，照样可以开始整理', async () => {
+  const api = server(); api.preflightError = failure(500, '服务器出错')
+  const hook = workspace(api.client)
+  let view = hook.render(); view.openPanel(); view = await hook.flush(); view = await hook.poll()
+  assert.equal(view.preflight, null); assert.equal(view.preflightLoading, false); assert.equal(view.error, '', '预检失败不显示报错横幅')
+  api.preflightError = failure(400, '没有这个会话：s9')
+  view.togglePick('s2'); view = hook.render(); view = await hook.poll()
+  assert.equal(view.preflight, null); assert.equal(view.error, '')
+  await view.start(); view = await hook.flush()
+  assert.ok(api.calls.some(([method, path]) => method === 'POST' && path === '/v1/wiki/dreams'))
+  assert.equal(view.mode, 'detail')
+  hook.close()
+})
+
+test('发起返回 400（记忆库太大）时显示后端给的中文原因，留在发起页', async () => {
+  const api = server(); api.startError = failure(400, '记忆库太大（约 25 万 token，上限约 19.4 万），请先清理或合并一些页面')
+  const hook = workspace(api.client)
+  let view = hook.render(); view.openPanel(); view = await hook.flush(); view = await hook.poll()
+  await view.start(); view = await hook.flush()
+  assert.equal(view.error, '记忆库太大（约 25 万 token，上限约 19.4 万），请先清理或合并一些页面')
+  assert.equal(view.mode, 'new'); assert.equal(view.conflictId, ''); assert.equal(view.mutating, false)
+  hook.close()
+})
+
+test('发起成功、离开发起页时清掉预检结果，回到发起页重新读', async () => {
+  const api = server(), hook = workspace(api.client)
+  let view = hook.render(); view.openPanel(); view = await hook.flush(); view = await hook.poll()
+  assert.ok(view.preflight)
+  view.showHistory(); view = await hook.flush()
+  assert.equal(view.preflight, null); assert.equal(view.preflightLoading, false)
+  assert.equal(hook.timers.size, 0, '离开发起页不再预检')
+  view.showNew(); view = await hook.flush()
+  assert.equal(view.preflightLoading, true)
+  view = await hook.poll()
+  assert.equal(api.preflights().length, 2); assert.ok(view.preflight)
+  await view.start(); view = await hook.flush()
+  assert.equal(view.mode, 'detail'); assert.equal(view.preflight, null); assert.equal(view.preflightLoading, false)
   hook.close()
 })
