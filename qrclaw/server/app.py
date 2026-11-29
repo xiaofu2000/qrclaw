@@ -37,13 +37,17 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
-        """恢复已加载工作空间的持久化记忆批次与做梦状态，退出时统一停止后台线程并关闭常驻 MCP 连接。"""
-        # 运行时查找，测试可替换 cleanup_mcp。
-        from qrclaw.mcp_integration.runtime import cleanup_mcp
+        """恢复已加载工作空间的持久化记忆批次与做梦状态，在后台提前连接 MCP；退出时统一停止后台线程并关闭常驻 MCP 连接。"""
+        # 运行时查找，测试可替换 cleanup_mcp 和 start_mcp_in_background。
+        from qrclaw.mcp_integration.runtime import abort_mcp_connect, cleanup_mcp, start_mcp_in_background
         hub.startup()
+        # 不等连接完成，服务立即可用；第一条消息到来时多半已经连好。
+        start_mcp_in_background()
         try:
             yield
         finally:
+            # 刚启动就退出时 MCP 可能还在连接，不等它连完或超时。
+            abort_mcp_connect()
             hub.shutdown()
             # MCP 连接随服务常驻，服务退出时断开；等待线程结束不阻塞事件循环。
             await asyncio.to_thread(cleanup_mcp)

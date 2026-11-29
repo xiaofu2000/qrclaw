@@ -621,6 +621,11 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
           const summary = byId.get(id)
           const busy = summary && (summary.run_status !== 'idle' || summary.active_subagents)
           if (requestsRef.current.has(id)) {
+            // 发送时先显示排队；后端开始执行后，列表里就是 running，不必等到第一条消息保存才改过来。
+            if (summary?.run_status === 'running') {
+              setSessions(current => current[id]?.run_status === 'queued'
+                ? { ...current, [id]: { ...current[id], run_status: 'running' } } : current)
+            }
             if (busy && id === activeIdRef.current) startEventStream(id)
             return
           }

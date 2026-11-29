@@ -59,6 +59,14 @@ Repository = "https://github.com/fu-qingrong/qrclaw"
 Issues = "https://github.com/fu-qingrong/qrclaw/issues"
 Documentation = "https://github.com/fu-qingrong/qrclaw#readme"
 
+# pytest 配置只放这一处：无论在仓库根目录还是 qrclaw/ 里运行、带不带测试文件参数，
+# rootdir 都是仓库根目录，根目录 conftest.py 一定会先加载，测试不会读写本机 ~/.qrclaw。
+[tool.pytest.ini_options]
+testpaths = ["qrclaw"]
+python_files = ["test_*.py"]
+addopts = "--tb=short"
+filterwarnings = ["ignore::DeprecationWarning"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["qrclaw"]
 

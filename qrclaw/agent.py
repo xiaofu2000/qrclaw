@@ -98,7 +98,7 @@ def run(
         from qrclaw.memory.context.runtime.manager import init_context_manager
         init_context_manager(session, workspace, is_sub_agent=is_sub_agent())
         if not is_sub_agent():
-            # 首次运行建立连接，之后各轮复用；不在本轮结束时断开。
+            # Web 服务启动时已在后台连接，这里等它连完；CLI 在首次运行时建立连接。之后各轮复用，不在本轮结束时断开。
             init_mcp()
         return _runner.run(
             user_input=user_input,

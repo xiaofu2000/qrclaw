@@ -23,6 +23,7 @@ import './settings.css'
 
 const MCP_STATUS_LABEL: Record<string, string> = {
   connected: '已连接',
+  connecting: '正在连接',
   not_connected: '待首次运行连接',
   failed: '连接失败',
   disabled: '未启用',
@@ -420,9 +421,11 @@ export function SettingsPanel({ model, schedule }: { model: ReturnType<typeof us
                       </div>
                     ) : (
                       <p className="muted">
-                        {srv.status === 'not_connected'
-                          ? '服务尚未建立常驻连接，可点击右上角「重新连接 MCP」立即连接并发现工具。'
-                          : '暂无可用工具。'}
+                        {srv.status === 'connecting'
+                          ? '服务启动后正在后台连接，连好后刷新页面即可看到工具。'
+                          : srv.status === 'not_connected'
+                            ? '服务尚未建立常驻连接，可点击右上角「重新连接 MCP」立即连接并发现工具。'
+                            : '暂无可用工具。'}
                       </p>
                     )}
                   </div>

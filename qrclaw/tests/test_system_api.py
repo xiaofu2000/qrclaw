@@ -47,6 +47,9 @@ def isolated_system_env(temp_dir, monkeypatch):
         yield temp_dir
     finally:
         cleanup_mcp()
+        # 先撤销路径和环境变量替换再重新加载，否则读到的仍是本用例改过的临时 config.yaml，
+        # 改动（如关闭定时整理）会留在全局 settings 里，影响后面的测试。
+        monkeypatch.undo()
         reload_settings()
 
 

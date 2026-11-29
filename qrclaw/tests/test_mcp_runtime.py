@@ -1,7 +1,10 @@
 """验证 MCP 按需发现、真实 stdio 调用、常驻连接和连接清理。"""
 
+import asyncio
 import json
 import sys
+import threading
+import time
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -226,6 +229,115 @@ def test_server_shutdown_closes_mcp(temp_dir, monkeypatch):
     with TestClient(create_app(Workspace(_root=temp_dir)), base_url='http://127.0.0.1', client=('127.0.0.1', 50000)):
         cleanup.assert_not_called()
     cleanup.assert_called_once()
+
+
+def test_server_startup_connects_mcp_in_background(temp_dir, monkeypatch):
+    """本地服务启动时就在后台连接 MCP，不等第一条消息。"""
+    from fastapi.testclient import TestClient
+    from qrclaw.server.app import create_app
+    from qrclaw.workspace import Workspace
+
+    start = Mock()
+    monkeypatch.setattr(mcp_runtime, 'start_mcp_in_background', start)
+    monkeypatch.setattr(mcp_runtime, 'cleanup_mcp', Mock())
+    with TestClient(create_app(Workspace(_root=temp_dir)), base_url='http://127.0.0.1', client=('127.0.0.1', 50000)):
+        start.assert_called_once_with()
+
+
+def test_background_start_skipped_without_mcp(monkeypatch):
+    """没有启用 MCP 时不启动后台线程。"""
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [])
+    assert mcp_runtime.start_mcp_in_background() is None
+    monkeypatch.setattr(config, 'MCP_ENABLED', False)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'missing'}])
+    assert mcp_runtime.start_mcp_in_background() is None
+
+
+def test_background_start_reports_connecting_and_chat_reuses_it(monkeypatch):
+    """后台连接期间查状态立即返回「正在连接」；这时来的对话等它连完直接复用，只连一次。"""
+    attempts = []
+    release = threading.Event()
+
+    async def slow_connect(self, servers):
+        attempts.append(servers)
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'slow', 'label': 'slow'}])
+    monkeypatch.setattr(MCPManager, 'connect_all', slow_connect)
+    try:
+        warmup = mcp_runtime.start_mcp_in_background()
+        deadline = time.monotonic() + 5
+        while not mcp_runtime._mcp_connecting and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert mcp_runtime._mcp_connecting
+
+        started = time.monotonic()
+        status = mcp_runtime.get_mcp_status()
+        assert time.monotonic() - started < 1
+        assert status['status'] == 'connecting'
+        assert [item['status'] for item in status['servers']] == ['connecting']
+
+        results = []
+        chat = threading.Thread(target=lambda: results.append(init_mcp()))
+        chat.start()
+        chat.join(timeout=0.3)
+        assert chat.is_alive(), '连接还没结束时对话应等待，而不是另起一次连接'
+
+        release.set()
+        chat.join(timeout=5)
+        warmup.join(timeout=5)
+        assert results == [True]
+        assert len(attempts) == 1
+        assert not mcp_runtime._mcp_connecting
+        assert mcp_runtime.get_mcp_status()['status'] != 'connecting'
+    finally:
+        release.set()
+        cleanup_mcp()
+
+
+def test_shutdown_does_not_wait_for_connection_in_progress(monkeypatch):
+    """服务刚启动、MCP 还在连接时退出，不用等连接结束或超时，也不强行取消已连上的服务。"""
+    release = threading.Event()
+
+    async def hanging_connect(self, servers):
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'hang', 'label': 'hang'}])
+    monkeypatch.setattr(MCPManager, 'connect_all', hanging_connect)
+    try:
+        warmup = mcp_runtime.start_mcp_in_background()
+        deadline = time.monotonic() + 5
+        while not mcp_runtime._mcp_connecting and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert mcp_runtime._mcp_connecting
+
+        started = time.monotonic()
+        mcp_runtime.abort_mcp_connect()
+        cleanup_mcp()
+        assert time.monotonic() - started < 3
+        warmup.join(timeout=3)
+        assert not warmup.is_alive()
+        assert not mcp_runtime._mcp_connecting
+        assert mcp_runtime._mcp_thread is None
+    finally:
+        # 放弃的连接线程只在进程退出时随之结束；测试里放行它，免得影响后面的用例。
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == 'mcp-runtime':
+                thread.join(timeout=5)
+        cleanup_mcp()
+
+
+def test_abort_is_noop_when_not_connecting():
+    """没有正在进行的连接时，退出前调用不影响下一次连接。"""
+    mcp_runtime._mcp_abort.clear()  # 每次连接开始时都会清掉，这里先清掉前面用例留下的
+    mcp_runtime.abort_mcp_connect()
+    assert not mcp_runtime._mcp_abort.is_set()
 
 
 def test_ordinary_chat_does_not_search_mcp(stdio_mcp):

@@ -3,11 +3,16 @@ pytest 配置文件
 
 提供测试 fixtures 和通用配置。
 """
+import os
 import tempfile
 
-# 本机数据隔离在仓库根目录的 conftest.py 中完成。
 import pytest
 from pathlib import Path
+
+# 本机数据隔离在仓库根目录的 conftest.py 中完成（数据目录指向 qrclaw-test-home-* 临时目录）。
+# 没加载到它时（例如用 -c 或 --confcutdir 指到别处）直接报错，不让测试读写本机 ~/.qrclaw。
+if not Path(os.environ.get("QRCLAW_HOME", "")).name.startswith("qrclaw-test-home-"):
+    raise RuntimeError("没有加载仓库根目录的 conftest.py，测试会读写本机 ~/.qrclaw；请用仓库默认的 pytest 配置运行")
 
 
 @pytest.fixture

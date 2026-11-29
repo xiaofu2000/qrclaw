@@ -171,7 +171,7 @@ export type McpToolBrief = { name: string; description: string }
 export type McpServerStatus = {
   label: string
   transport: string
-  status: 'connected' | 'failed' | 'disabled' | 'not_connected'
+  status: 'connected' | 'connecting' | 'failed' | 'disabled' | 'not_connected'
   error: string | null
   description?: string
   tool_count: number
@@ -181,7 +181,7 @@ export type McpServerStatus = {
 export type McpStatusResponse = {
   enabled: boolean
   configured_enabled: boolean | null
-  status: 'connected' | 'not_connected' | 'failed' | 'disabled'
+  status: 'connected' | 'connecting' | 'not_connected' | 'failed' | 'disabled'
   error: string | null
   total_servers: number
   connected_servers: number
