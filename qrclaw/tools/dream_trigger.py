@@ -37,6 +37,7 @@ def _get_dreams():
 )
 def start_memory_dream(instructions: str = "") -> str:
     """发起后立即返回说明文字：已开始，或为什么没开始。"""
+    from qrclaw.memory.wiki.dream import DreamTooLarge  # 延迟导入：工具注册时不加载做梦模块
     try:
         dreams = _get_dreams()
         active = dreams.active()
@@ -47,6 +48,9 @@ def start_memory_dream(instructions: str = "") -> str:
         current_id = getattr(get_session(), "session_id", None)
         session_ids = [item["id"] for item in dreams.candidates() if item["selected"] and item["id"] != current_id]
         dream = dreams.start(session_ids, instructions, trigger="chat")
+    except DreamTooLarge as exc:
+        # 记忆库太大：和会话无关，原因本身已说明该怎么办。
+        return f"没有开始整理：{exc}"
     except ValueError as exc:
         # 没有候选会话：当前这个对话正在进行，要等聊完才能被整理。
         return (f"没有开始整理：{exc}。正在进行的对话（包括当前这个）不会被整理，"

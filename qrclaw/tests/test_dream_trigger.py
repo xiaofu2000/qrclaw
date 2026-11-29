@@ -126,3 +126,18 @@ def test_start_records_trigger_and_rejects_unknown(env):
     path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     assert memory.dreams.get(dream["id"])["trigger"] == "manual"
     assert memory.dreams.list()[0]["trigger"] == "manual"
+
+
+def test_tool_explains_when_the_store_is_too_large(env, monkeypatch):
+    """记忆库太大：如实说明原因，不说成「正在进行的对话不会被整理」。"""
+    import qrclaw.config as config_module
+    workspace, memory, _, ran = env
+    write_session(workspace, "旧对话", "以后都用中文回答")
+    memory.save_page("偏好", "回答用中文" * 50, description="用户偏好")
+    monkeypatch.setattr(config_module.settings.memory, "dream_max_context_ratio", 0.0001)
+    monkeypatch.setattr(config_module.settings.llm, "max_tokens", 10000)
+    reason = memory.dreams.preflight()["messages"][0]
+    text = tool()
+    assert text == f"没有开始整理：{reason}"
+    assert "记忆库太大" in text and "正在进行的对话" not in text
+    assert ran == [] and memory.dreams.list() == []

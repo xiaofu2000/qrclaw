@@ -164,14 +164,38 @@ def test_failed_analyzer_is_recorded_and_others_continue(env):
     assert dream["check"]["added"] == ["项目依赖"]
 
 
-def test_failed_organizer_fails_the_dream_but_keeps_the_copy(env):
+def test_failed_organizer_keeps_analyzer_results_as_partial(env):
+    """整理员出错但分析员改过页面：任务照常检查并完成，标为部分完成，分析员的成果可以切换。"""
     memory, sessions = env
     seed(memory, sessions)
     script = happy_script()
     script["organizer"] = [RuntimeError("整理崩了")]
     dream, _ = run_dream(memory, script)
-    assert dream["status"] == "failed" and "整理崩了" in dream["error"]
+    assert dream["status"] == "completed" and dream["stage"] == "done" and dream["error"] is None
+    assert dream["partial_reason"] == "整理员运行失败：整理崩了"
+    assert dream["organizer"]["status"] == "failed" and dream["organizer"]["error"] == "整理崩了"
+    assert dream["check"]["added"] == ["项目依赖"] and dream["check"]["changed"] == ["偏好"] and dream["check"]["merged"] == {}
     assert memory.dreams.page(dream["id"], "项目依赖")["new"] is not None
+    assert memory.dreams.list()[0]["partial_reason"] == "整理员运行失败：整理崩了"
+    assert memory.dreams.apply_preview(dream["id"])["check"] == dream["check"]
+    memory.dreams.apply(dream["id"])
+    assert memory.get_page("项目依赖").content == "qrclaw 用 uv 管理依赖"
+    assert memory.get_page("偏好").content == "回答和代码注释都用中文" and memory.page_exists("旧笔记B")
+    memory.dreams.archive(dream["id"])
+    assert not (memory.dreams._dir(dream["id"]) / "pages").exists()
+
+
+def test_failed_organizer_without_analyzer_changes_fails_the_dream_but_keeps_the_copy(env):
+    """分析员一处都没改、整理员又出错：没有成果可保留，整次失败；副本保留可查看，可以放弃。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    script = {"s1": [reply(call("transcript_read")), reply(text="没有要记的")], "s2": [reply(text="没有要记的")],
+              "organizer": [RuntimeError("整理崩了")]}
+    dream, _ = run_dream(memory, script)
+    assert dream["status"] == "failed" and "整理崩了" in dream["error"]
+    assert dream["partial_reason"] is None and dream["organizer"]["status"] == "failed"
+    assert [s["changes"] for s in dream["sessions"]] == [0, 0]
+    assert memory.dreams.page(dream["id"], "偏好")["new"] is not None
     with pytest.raises(RuntimeError):
         memory.dreams.apply(dream["id"])
     memory.dreams.archive(dream["id"])
@@ -262,14 +286,37 @@ def test_parallel_edits_to_one_page_are_not_lost(tmp_path):
     assert content.count("已改") == 40
 
 
-def test_max_steps_counts_as_done_and_moves_on(env, monkeypatch):
+def test_max_steps_counts_as_done_for_analyzers_and_incomplete_for_organizer(env, monkeypatch):
+    """分析员步数用完仍算跑完；整理员步数用完记为没整理完，任务照常完成，标为部分完成，已做的整理保留。"""
     memory, sessions = env
     seed(memory, sessions)
     monkeypatch.setattr(memory.dreams.settings, "dream_max_steps", 2)
     script = happy_script()
     script["s1"] = [reply(call("transcript_read"))] * 5
-    dream, _ = run_dream(memory, script)
+    dream, _ = run_dream(memory, script)  # 整理员剧本要 3 步，第 2 步做完合并后被步数上限截断
     assert dream["sessions"][0]["status"] == "done" and "上限" in dream["sessions"][0]["summary"]
+    assert dream["organizer"]["status"] == "incomplete" and dream["organizer"]["steps"] == 2
+    assert dream["status"] == "completed" and dream["stage"] == "done" and dream["error"] is None
+    assert dream["partial_reason"] == "整理员达到 2 步上限，没有整理完"
+    assert dream["check"]["merged"] == {"旧笔记B": "旧笔记A"}
+    memory.dreams.apply(dream["id"])
+    assert not memory.page_exists("旧笔记B")
+
+
+def test_partial_reason_in_list_and_old_records_without_it(env):
+    """新任务的 partial_reason 为 null；旧记录没有这个字段时 get 和 list 都按 null 处理。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    dream, _ = run_dream(memory, happy_script())
+    assert dream["partial_reason"] is None and dream["organizer"]["status"] == "done"
+    assert memory.dreams.list()[0]["partial_reason"] is None
+    path = memory.dreams._dir(dream["id"]) / "dream.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.pop("partial_reason")
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert memory.dreams.get(dream["id"])["partial_reason"] is None
+    assert memory.dreams.list()[0]["partial_reason"] is None
+    memory.dreams.apply(dream["id"])  # 旧记录照常可以切换
 
 
 def test_check_resolves_merge_markers_and_restores_bad_pages(env):
@@ -373,3 +420,151 @@ def test_dream_api_runs_in_background_and_applies(env, tmp_path):
         assert client.post(f"/v1/wiki/dreams/{started['id']}/archive").json()["archived_at"]
         assert client.get("/v1/wiki/dreams").json()["items"] == []
         assert client.get("/v1/wiki/dreams/drm_bad").status_code == 400
+
+
+# ── 发起前预检 ────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def sized(env, monkeypatch):
+    """token 数按字符数算，结果可以精确核对；上下文上限固定为 10 万。"""
+    import qrclaw.config as config_module
+    from qrclaw.memory.wiki import dream as dream_module
+    monkeypatch.setattr(dream_module, "count_text_tokens", len)
+    monkeypatch.setattr(config_module.settings.llm, "max_tokens", 100000)
+    memory, sessions = env
+    seed(memory, sessions)
+    return memory, sessions, config_module.settings
+
+
+def store_files(memory, names):
+    return [memory.pages_dir / f"{name}.md" for name in names]
+
+
+def test_preflight_counts_the_same_pages_as_the_copy(sized):
+    """统计范围和复制到副本的一致：被标记删除的、无法解析的页面都不算。"""
+    memory, _, _ = sized
+    memory.save_page("会被删", "临时", description="x")
+    kept = memory._page_path("会被删").read_bytes()
+    memory.delete_page("会被删")
+    memory._page_path("会被删").write_bytes(kept)  # 文件还在，但已标记删除
+    (memory.pages_dir / "坏页.md").write_text("---\nrevision: -1\n---\n坏的", encoding="utf-8")
+    result = memory.dreams.preflight([])
+    files = store_files(memory, ["偏好", "旧笔记A", "旧笔记B"])
+    texts = [path.read_text(encoding="utf-8") for path in files]
+    assert result["store"] == {"pages": 3, "bytes": sum(path.stat().st_size for path in files),
+                               "tokens": sum(len(text) for text in texts)}
+    dream = memory.dreams.start(["s1"], background=False)
+    memory.dreams._prepare(dream["id"])
+    base = sorted(memory.dreams._dir(dream["id"]).joinpath("base").glob("*.md"))
+    assert [path.stem for path in base] == sorted(["偏好", "旧笔记A", "旧笔记B"])
+    assert sum(path.stat().st_size for path in base) == result["store"]["bytes"]
+
+
+def test_preflight_levels_and_limits(sized, monkeypatch):
+    memory, _, settings = sized
+    ok = memory.dreams.preflight()
+    assert set(ok) == {"level", "messages", "store", "limits", "sessions", "estimate"}
+    assert ok["level"] == "ok" and ok["messages"] == []
+    assert ok["limits"] == {"warn_pages": 60, "warn_bytes": 307200, "max_tokens": 40000, "context_tokens": 100000}
+    store = ok["store"]
+
+    # 页面数超过提醒线
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 2)
+    warn = memory.dreams.preflight()
+    assert warn["level"] == "warn" and len(warn["messages"]) == 1
+    assert "3 个页面" in warn["messages"][0] and "提醒线（2 个）" in warn["messages"][0] and "仍然可以发起" in warn["messages"][0]
+    assert warn["limits"]["warn_pages"] == 2
+
+    # 字节数超过提醒线
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 60)
+    monkeypatch.setattr(settings.memory, "dream_warn_bytes", 100)
+    warn = memory.dreams.preflight()
+    assert warn["level"] == "warn" and len(warn["messages"]) == 1
+    assert "KB" in warn["messages"][0] and "提醒线" in warn["messages"][0] and "可能整理不完" in warn["messages"][0]
+
+    # 两条都超：各说一句
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 1)
+    assert len(memory.dreams.preflight()["messages"]) == 2
+
+    # 预估 token 超过 上下文上限 × 比例：拒绝；上限每次现读，比例改了立即生效
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.001)
+    blocked = memory.dreams.preflight()
+    assert blocked["limits"]["max_tokens"] == 100 and store["tokens"] > 100
+    assert blocked["level"] == "blocked" and len(blocked["messages"]) == 1
+    assert "记忆库太大" in blocked["messages"][0] and "读不完" in blocked["messages"][0]
+    assert "上限（约 100 token）" in blocked["messages"][0]
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 1)
+    monkeypatch.setattr(settings.llm, "max_tokens", store["tokens"])
+    assert memory.dreams.preflight()["level"] == "warn", "刚好等于上限不算超"
+
+
+def test_readable_numbers():
+    from qrclaw.memory.wiki.dream import _readable
+    assert [_readable(n) for n in (38000, 194000, 485000, 100000, 9999, 0)] == [
+        "3.8 万", "19.4 万", "48.5 万", "10 万", "9999", "0"]
+
+
+def test_preflight_sessions_and_estimate(sized):
+    memory, _, _ = sized
+    titles = {item["id"]: item["title"] for item in memory.dreams.candidates()}
+    s1, s2 = (len(memory.dreams.transcript(item, titles[item])[0]) for item in ("s1", "s2"))
+    default = memory.dreams.preflight()
+    store = default["store"]["tokens"]
+    assert default["sessions"] == {"count": 2, "tokens": s1 + s2}
+    assert default["estimate"]["input_tokens"] == int((s1 + 8000) * 6 + (s2 + 8000) * 6 + (store * 1.2 + 3000) * 8)
+    picked = memory.dreams.preflight(["s2", "s2"])
+    assert picked["sessions"] == {"count": 1, "tokens": s2}
+    assert picked["estimate"]["input_tokens"] == int((s2 + 8000) * 6 + (store * 1.2 + 3000) * 8)
+    empty = memory.dreams.preflight([])
+    assert empty["sessions"] == {"count": 0, "tokens": 0}
+    assert empty["estimate"]["input_tokens"] == int((store * 1.2 + 3000) * 8)
+    with pytest.raises(ValueError, match="找不到会话：没有这个"):
+        memory.dreams.preflight(["s1", "没有这个"])
+
+
+def test_start_refuses_when_store_is_too_large(sized, monkeypatch):
+    """太大时三种发起方式都走 start，都被拒绝且不建任务目录；提醒档不拦截；已有整理在跑时先报那个。"""
+    from qrclaw.memory.wiki.dream import DreamTooLarge
+    memory, _, settings = sized
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.001)
+    expected = memory.dreams.preflight()["messages"][0]
+    for trigger in ("manual", "schedule", "chat"):
+        with pytest.raises(DreamTooLarge) as caught:
+            memory.dreams.start(["s1"], background=False, trigger=trigger)
+        assert isinstance(caught.value, ValueError) and str(caught.value) == expected
+    assert not memory.dreams.root.exists() or not list(memory.dreams.root.glob("drm_*"))
+
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.4)
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 1)
+    assert memory.dreams.preflight()["level"] == "warn"
+    dream = memory.dreams.start(["s1"], background=False)
+    assert dream["partial_reason"] is None
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.001)
+    with pytest.raises(RuntimeError):
+        memory.dreams.start(["s2"], background=False)
+
+
+def test_preflight_api_and_start_rejection(sized, tmp_path, monkeypatch):
+    memory, _, _ = sized
+    with TestClient(create_app(Workspace(_root=tmp_path)), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        import qrclaw.config as config_module  # 启动时可能重新加载配置，进入后再改当前的 settings
+        monkeypatch.setattr(config_module.settings.llm, "max_tokens", 100000)
+        result = client.post("/v1/wiki/dreams/preflight", json={}).json()
+        assert set(result) == {"level", "messages", "store", "limits", "sessions", "estimate"}
+        assert set(result["store"]) == {"pages", "bytes", "tokens"}
+        assert set(result["limits"]) == {"warn_pages", "warn_bytes", "max_tokens", "context_tokens"}
+        assert set(result["sessions"]) == {"count", "tokens"} and set(result["estimate"]) == {"input_tokens"}
+        assert result["level"] == "ok" and result["sessions"]["count"] == 2
+        assert client.post("/v1/wiki/dreams/preflight", json={"session_ids": None}).json() == result
+        assert client.post("/v1/wiki/dreams/preflight").json() == result
+        assert client.post("/v1/wiki/dreams/preflight", json={"session_ids": ["s1"]}).json()["sessions"]["count"] == 1
+        assert client.post("/v1/wiki/dreams/preflight", json={"session_ids": []}).json()["sessions"]["count"] == 0
+        missing = client.post("/v1/wiki/dreams/preflight", json={"session_ids": ["x"]})
+        assert missing.status_code == 400 and missing.json()["detail"] == "找不到会话：x"
+
+        monkeypatch.setattr(config_module.settings.memory, "dream_max_context_ratio", 0.001)
+        blocked = client.post("/v1/wiki/dreams/preflight", json={}).json()
+        assert blocked["level"] == "blocked"
+        refused = client.post("/v1/wiki/dreams", json={"session_ids": ["s1"]})
+        assert refused.status_code == 400 and refused.json()["detail"] == blocked["messages"][0]
+        assert client.get("/v1/wiki/dreams").json()["items"] == []
