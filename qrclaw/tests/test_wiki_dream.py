@@ -1,741 +1,570 @@
-"""记忆整理（做梦）、单页历史版本与整库归档版本的全链路测试。
-
-完整覆盖 docs/memory-dreaming-design.md 第十一节全部 14 个核心测试要点及 Web API。
-"""
-from __future__ import annotations
-
+"""记忆整理（做梦）：用按剧本调用工具的假模型，验证代码编排的工作流、两个 Agent、检查、切换与放弃。"""
 import json
 import os
 import threading
 import time
 from unittest.mock import MagicMock
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
-from qrclaw.config import load_settings, settings
-from qrclaw.memory.context.session import Session, list_sessions
 from qrclaw.memory.wiki import WikiMemory
-from qrclaw.memory.wiki.extraction import ExtractionRunner
 from qrclaw.memory.wiki.extraction.config import ExtractionConfig
-from qrclaw.memory.wiki.extraction.schemas import (
-    ConsolidatePageSchema,
-    ExtractionSchema,
-    WikiPageSchema,
-)
+from qrclaw.memory.wiki.extraction.schemas import ConsolidatePageSchema
 from qrclaw.providers.base import LLMResponse, ToolCall
 from qrclaw.server.app import create_app
-from qrclaw.server.session_service import SessionService
-from qrclaw.tools.dream_tools import (
-    DreamToolContext,
-    dream_tool_context,
-    ensure_dream_tools_registered,
-    memory_create,
-    memory_delete,
-    memory_insert,
-    memory_rename,
-    memory_str_replace,
-    memory_view,
-)
-from qrclaw.tools.registry import AgentType, get_schemas, get_schemas_for_sub_agent
-from qrclaw.tools.wiki_tools import read_wiki_content, reset_wiki_reads
+from qrclaw.tools import dream_tools
+from qrclaw.tools.registry import AgentType, execute, get_schemas
 from qrclaw.workspace import Workspace
 
 
-class ScriptedDreamLLM:
-    """按预设脚本依次返回模型工具调用或结束回复，用于确定性驱动做梦循环。"""
+# ── 假模型 ────────────────────────────────────────────────────────────────────
 
-    def __init__(self, responses: list[LLMResponse | callable]):
-        self._responses = list(responses)
-        self.calls: list[list[dict]] = []
-        self.tools_seen: list[list[str]] = []
+def call(tool, **arguments):
+    return ToolCall(id=f"call-{tool}-{time.monotonic_ns()}", name=tool, arguments=json.dumps(arguments, ensure_ascii=False))
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None, **_kwargs) -> LLMResponse:
-        self.calls.append([dict(m) for m in messages])
-        self.tools_seen.append([t["function"]["name"] for t in (tools or [])])
-        step = self._responses.pop(0) if self._responses else LLMResponse(content="整理完成")
+
+def reply(*calls, text=""):
+    return LLMResponse(content=text, tool_calls=list(calls), prompt_tokens=10, completion_tokens=5)
+
+
+class ScriptedLLM:
+    """按角色和会话取下一步剧本；剧本可以是响应、异常，或接收消息列表的函数。"""
+
+    def __init__(self, scripts):
+        self.scripts = {key: list(steps) for key, steps in scripts.items()}
+        self.seen = []
+
+    def chat(self, messages, tools=None, **_):
+        system, task = messages[0]["content"], messages[1]["content"]
+        role = "organizer" if "**整理员**" in system else next(key for key in self.scripts if key != "organizer" and key in task)
+        self.seen.append((role, [t["function"]["name"] for t in tools or []], messages))
+        step = self.scripts[role].pop(0) if self.scripts[role] else reply(text="完成")
+        if isinstance(step, Exception):
+            raise step
         return step(messages) if callable(step) else step
 
 
-@pytest.fixture
-def workspace(tmp_path):
-    ws = Workspace(_root=tmp_path)
-    reset_wiki_reads()
-    return ws
-
+# ── 测试环境 ──────────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def wiki(workspace, monkeypatch):
-    memory = WikiMemory.for_workspace(workspace.memory_dir)
+def env(tmp_path, monkeypatch):
+    memory = WikiMemory.for_workspace(tmp_path / "memory")
     worker = memory.repair_worker
     monkeypatch.setattr(worker, "resume", lambda: None)
     worker.config = ExtractionConfig(idle_seconds=0, cooldown_seconds=0)
     worker.runner.llm_analyzer = MagicMock()
-    worker.runner.llm_analyzer.consolidate.return_value = ConsolidatePageSchema(
-        content="修复后正文", tags=[], related=[]
-    )
-    yield memory
+    worker.runner.llm_analyzer.consolidate.return_value = ConsolidatePageSchema(content="重建", tags=[], related=[])
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    yield memory, sessions
     worker.close()
-    memory.dream_worker.close()
 
 
-# ── 要点 1：工具隔离、路径穿越拦截与单页大小上限 ─────────────────────────────
+def session_file(sessions, session_id, messages, title="", age_days=0):
+    path = sessions / f"{session_id}.json"
+    path.write_text(json.dumps({"title": title, "messages": messages}, ensure_ascii=False), encoding="utf-8")
+    stamp = time.time() - age_days * 86400
+    os.utime(path, (stamp, stamp))
+    return path
 
-def test_dream_tools_whitelist_path_security_and_size_limit(tmp_path):
-    """记忆工具传入 ../、/、反斜杠、换行、超长名称均被拒绝；副本外文件不受影响；主/子 Agent 不可见。"""
-    import qrclaw.tools  # noqa: F401
 
-    ensure_dream_tools_registered()
-    main_names = {s["function"]["name"] for s in get_schemas(AgentType.MAIN)}
-    sub_names = {s["function"]["name"] for s in get_schemas_for_sub_agent()}
-    dream_names = {s["function"]["name"] for s in get_schemas(AgentType.DREAM)}
+def seed(memory, sessions):
+    """原库：一页带来源的偏好、两页重复的笔记；两个会话，其中 s2 已被压缩，早期原文只在来源记录里。"""
+    sources = memory.provenance.capture([{"uuid": "p1", "role": "user", "content": "回答用中文"}], "旧会话")
+    memory.save_page("偏好", "回答用中文", description="用户偏好", tags=["偏好"], source_ids=[s["id"] for s in sources])
+    memory.provenance.baseline(memory.get_page("偏好"))
+    memory.save_page("旧笔记A", "qrclaw 用 FastAPI", description="技术栈")
+    memory.save_page("旧笔记B", "qrclaw 后端是 FastAPI", description="技术栈重复")
+    session_file(sessions, "s1", [{"uuid": "a", "role": "user", "content": "以后代码注释都用中文"},
+                                  {"uuid": "b", "role": "assistant", "content": "好的"}], title="注释语言")
+    memory.provenance.capture([{"uuid": "c", "role": "user", "content": "我用 uv 管理依赖"}], "s2")
+    session_file(sessions, "s2", [{"role": "assistant", "content": "[SUMMARY] 以下是之前对话的结构化摘要：讨论依赖"},
+                                  {"uuid": "d", "role": "user", "content": "继续"}], title="依赖管理")
 
-    expected_dream_tools = {
-        "memory_view", "memory_create", "memory_str_replace",
-        "memory_insert", "memory_delete", "memory_rename",
-        "transcript_list", "transcript_read",
+
+def happy_script():
+    def read_s2(messages):
+        # 压缩前的原文来自来源记录，必须出现在分析员读到的记录里。
+        assert "我用 uv 管理依赖" in messages[-1]["content"]
+        return reply(call("memory_create", name="项目依赖", description="依赖管理方式", content="qrclaw 用 uv 管理依赖", tags=["qrclaw"]))
+    return {
+        "s1": [reply(call("transcript_read")), reply(call("memory_search", query="中文")),
+               reply(call("memory_str_replace", name="偏好", old_str="回答用中文", new_str="回答和代码注释都用中文")),
+               reply(text="更新了「偏好」")],
+        "s2": [reply(call("transcript_read")), read_s2, reply(text="新建了「项目依赖」")],
+        "organizer": [reply(call("memory_list"), call("transcript_read")),
+                      reply(call("memory_mark_merged", name="旧笔记B", target="旧笔记A")),
+                      reply(text="把旧笔记B 并进了旧笔记A")],
     }
-    assert dream_names == expected_dream_tools
-    assert not (main_names & expected_dream_tools)
-    assert not (sub_names & expected_dream_tools)
 
-    outside_secret = tmp_path / "secret.md"
-    outside_secret.write_text("机密内容", encoding="utf-8")
-    copy_dir = tmp_path / "dream_copy" / "pages"
-    copy_dir.mkdir(parents=True)
 
-    ctx = DreamToolContext(pages_dir=copy_dir, deleted_pages={"已删页面"}, max_page_bytes=1024)
-    bad_names = [
-        "../secret",
-        "../../secret",
-        "a/b",
-        "a\\b",
-        "line\nbreak",
-        "line\rbreak",
-        "..",
-        ".",
-        "   ",
-        " padded ",
-        "超" * 90,
-    ]
-    with dream_tool_context(ctx):
-        for bad in bad_names:
-            assert "error" in json.loads(memory_create(bad, "内容"))
-            assert "error" in json.loads(memory_view(bad))
-            assert "error" in json.loads(memory_delete(bad))
-            assert "error" in json.loads(memory_str_replace(bad, "a", "b"))
-            assert "error" in json.loads(memory_insert(bad, 0, "x"))
-            assert "error" in json.loads(memory_rename(bad, "合法名"))
-            assert "error" in json.loads(memory_rename("合法名", bad))
-
-        # 已删除名单中的页面不允许创建或重命名恢复
-        assert "禁止恢复" in json.loads(memory_create("已删页面", "试图恢复"))["error"]
-
-        # 单页大小超出上限被拒绝，不产生残缺文件
-        assert "超过上限" in json.loads(memory_create("超大页", "字" * 600))["error"]
-        assert not (copy_dir / "超大页.md").exists()
-
-        # 合法操作只影响副本目录内部
-        assert json.loads(memory_create("QRClaw 规范", "第一行\n第二行", description="规范", tags=["QRClaw"]))["created"] == "QRClaw 规范"
-        assert json.loads(memory_str_replace("QRClaw 规范", "第二行", "更新后的第二行"))["updated"] == "QRClaw 规范"
-        assert json.loads(memory_insert("QRClaw 规范", 2, "第三行"))["total_lines"] == 3
-        viewed = json.loads(memory_view("QRClaw 规范"))
-        assert "更新后的第二行" in viewed["content"] and "第三行" in viewed["content"]
-        assert json.loads(memory_rename("QRClaw 规范", "QRClaw 编码规范"))["to"] == "QRClaw 编码规范"
-        assert json.loads(memory_delete("QRClaw 编码规范"))["deleted"] == "QRClaw 编码规范"
-
-    assert outside_secret.read_text(encoding="utf-8") == "机密内容"
-
-
-# ── 要点 2 & 4：运行期间原库照常读写不变；做梦对话不进会话列表也不触发提取 ────
-
-def test_dream_runs_isolated_without_polluting_original_wiki_or_sessions(workspace, wiki):
-    """做梦运行期间原库可正常读写且不被副本污染；做梦自身对话不进会话列表、不触发提取。"""
-    wiki.save_page("旧项目杂记", "旧内容 v1", description="初始描述")
-    session = Session(workspace.sessions_dir, session_id="main-1", resume=False)
-    session.add({"uuid": "u1", "role": "user", "content": "我习惯使用 4 空格缩进"})
-    session.add({"uuid": "a1", "role": "assistant", "content": "已了解你的缩进偏好。"})
-
-    in_dream = threading.Event()
-    proceed = threading.Event()
-
-    def step_modify_and_pause(_messages):
-        in_dream.set()
-        assert proceed.wait(timeout=5)
-        return LLMResponse(
-            content="正在整理副本",
-            tool_calls=[
-                ToolCall("tc1", "memory_create", json.dumps({
-                    "name": "编码缩进偏好",
-                    "content": "Python 与通用代码统一使用 4 空格缩进。",
-                    "description": "代码缩进偏好",
-                    "tags": ["偏好"],
-                }, ensure_ascii=False)),
-                ToolCall("tc2", "memory_delete", json.dumps({"name": "旧项目杂记"}, ensure_ascii=False)),
-            ],
-            finish_reason="tool_calls",
-            prompt_tokens=120,
-            completion_tokens=40,
-            total_tokens=160,
-        )
-
-    llm = ScriptedDreamLLM([step_modify_and_pause, LLMResponse(content="整理完毕", prompt_tokens=80, completion_tokens=20, total_tokens=100)])
-    started = wiki.dream_worker.start(
-        session_ids=["main-1"],
-        instructions="重点提炼编码风格偏好",
-        sessions_dir=workspace.sessions_dir,
-        llm_service=llm,
-        background=True,
-    )
-    assert in_dream.wait(timeout=5)
-
-    # 做梦运行期间，原库可以照常读取与写入新页面，互不阻塞
-    assert wiki.get_page("旧项目杂记").content == "旧内容 v1"
-    wiki.save_page("运行期新增页", "运行期间写入的原库内容", description="并发页")
-    assert wiki.get_page("运行期新增页") is not None
-
-    proceed.set()
-    finished = wiki.dream_worker.wait(started["id"], timeout=5)
-    assert finished["status"] == "completed"
-    assert finished["steps"] == 2
-    assert finished["usage"]["total_tokens"] == 260
-
-    # 切换前原库完全不受副本删除/新增影响
-    assert wiki.get_page("旧项目杂记") is not None
-    assert wiki.get_page("编码缩进偏好") is None
-
-    # 做梦对话不会进入会话列表，也不会产生任何 .extractions 批次
-    session_ids = [s["id"] for s in list_sessions(workspace.sessions_dir)]
-    assert session_ids == ["main-1"]
-    extractions_dir = workspace.memory_dir / ".extractions"
-    assert not extractions_dir.exists() or list(extractions_dir.glob("*.json")) == []
-
-
-# ── 要点 3：压缩过的会话能读到压缩前原文，已撤销来源读不到，排除 sub-* ─────────
-
-def test_dream_transcript_merges_compressed_sources_and_hides_withdrawn_and_subagents(workspace, wiki):
-    """压缩改写为 [SUMMARY] 的长会话仍能拼回早期原文，已删改撤销的消息与子会话不可读。"""
-    service = SessionService(workspace)
-    sess = service.create_session("chat-compressed")
-    early_messages = [
-        {"uuid": "u_early_keep", "role": "user", "content": "项目部署在杭州机房，端口 8080"},
-        {"uuid": "a_early_keep", "role": "assistant", "content": "好的，记录杭州机房 8080。"},
-        {"uuid": "u_withdrawn", "role": "user", "content": "临时密码是 secret-999（稍后删除）"},
-    ]
-    # 模拟压缩前已由 provenance 捕获原文，随后 u_withdrawn 被用户撤销
-    wiki.provenance.capture(early_messages, sess.session_id)
-    wiki.provenance.invalidate(sess.session_id, {"u_withdrawn"})
-
-    # 模拟会话压缩后，文件里只剩 [SUMMARY] + 近期新对话 + 工具噪音
-    sess.messages = [
-        {"uuid": "sum1", "role": "assistant", "content": "[SUMMARY] 早期对话摘要，不含细节"},
-        {"uuid": "tc_msg", "role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-        {"uuid": "tool_msg", "role": "tool", "content": "内部工具输出"},
-        {"uuid": "u_recent", "role": "user", "content": "数据库改用 PostgreSQL 16"},
-        {"uuid": "a_recent", "role": "assistant", "content": "明白，已切换为 PostgreSQL 16。"},
-    ]
-    sess._save()
-
-    # 子 Agent 会话不应被默认选中，显式传入也应拒绝
-    sub = Session(workspace.sessions_dir, session_id="sub-worker-1", resume=False)
-    sub.add({"uuid": "su1", "role": "user", "content": "子任务执行过程"})
-
-    selected = wiki.dream_worker.select_default_sessions(workspace.sessions_dir)
-    assert "chat-compressed" in selected
-    assert "sub-worker-1" not in selected
-    with pytest.raises(ValueError):
-        wiki.dream_worker.start(session_ids=["sub-worker-1"], background=False)
-
-    transcript = wiki.dream_worker.build_session_transcript("chat-compressed", workspace.sessions_dir)
-    contents = [m["content"] for m in transcript["messages"]]
-    joined = "\n".join(contents)
-
-    assert "项目部署在杭州机房，端口 8080" in joined
-    assert "数据库改用 PostgreSQL 16" in joined
-    assert "secret-999" not in joined
-    assert "[SUMMARY]" not in joined
-    assert "内部工具输出" not in joined
-    # 确保早期原文排在近期消息之前
-    assert contents.index("项目部署在杭州机房，端口 8080") < contents.index("数据库改用 PostgreSQL 16")
-
-
-# ── 要点 5, 6, 7, 8, 9, 10：切换冲突带上、排除删除页、归档、清基线、并发提取 CAS、无删除标记重建 ──
-
-def test_apply_handles_concurrent_edits_deletes_baselines_cas_and_recreation(workspace, wiki):
-    """完整验证切换时的改动带上、删除排除、旧基线清理、并发提取失败重试及移除页重新创建。"""
-    # 初始页面：
-    # 1. 待合并旧页（做梦后将被删除并合并进新页）
-    # 2. 做梦修改页（先建立旧基线，验证切换后旧基线被清掉！）
-    # 3. 并发更新页（做梦期间日常提取修改了它，切换时 carry_over=True 带上）
-    # 4. 并发删除页（做梦期间用户主动删除了它，切换时从新库排除）
-    p_old = wiki.save_page("旧散乱笔记", "散乱的早期记录", description="旧笔记")
-    p_dream = wiki.save_page("QRClaw 配置", "旧库遗留的错误配置 old-flag=true", description="配置说明")
-    wiki.provenance.baseline(p_dream)
-    assert "QRClaw 配置" in wiki.provenance.read()["baselines"]
-
-    src_concurrent = wiki.provenance.capture(
-        [{"uuid": "uc1", "role": "user", "content": "并发期间确认 Redis 缓存 TTL 为 600 秒"}],
-        "sess-concurrent",
-    )
-    p_concurrent = wiki.save_page(
-        "Redis 缓存", "初始 TTL 60 秒", description="缓存", source_ids=[src_concurrent[0]["id"]]
-    )
-    wiki.save_page("待删除页", "用户即将删除的内容", description="待删")
-
-    dream_ready = threading.Event()
-    allow_finish = threading.Event()
-
-    def run_dream_steps(_messages):
-        dream_ready.set()
-        assert allow_finish.wait(timeout=5)
-        return LLMResponse(
-            content="整理页面",
-            tool_calls=[
-                ToolCall("1", "memory_delete", json.dumps({"name": "旧散乱笔记"}, ensure_ascii=False)),
-                ToolCall("2", "memory_str_replace", json.dumps({
-                    "name": "QRClaw 配置",
-                    "old_str": "旧库遗留的错误配置 old-flag=true",
-                    "new_str": "整理后的新配置 new-flag=true",
-                    "description": "整理后的配置",
-                }, ensure_ascii=False)),
-                ToolCall("3", "memory_create", json.dumps({
-                    "name": "QRClaw 架构总览",
-                    "content": "融合整理后的清晰架构说明。",
-                    "description": "架构总览",
-                    "tags": ["QRClaw"],
-                }, ensure_ascii=False)),
-            ],
-            finish_reason="tool_calls",
-        )
-
-    llm = ScriptedDreamLLM([run_dream_steps, LLMResponse(content="完成")])
-    started = wiki.dream_worker.start(session_ids=[], llm_service=llm, background=True)
-    assert dream_ready.wait(timeout=5)
-
-    # 在做梦运行期间：
-    # (a) 原库更新了「Redis 缓存」并新增了「并发新页」
-    wiki.save_page(
-        "Redis 缓存",
-        "并发更新：Redis TTL 600 秒",
-        description="最新缓存配置",
-        expected_page=p_concurrent,
-        source_ids=[src_concurrent[0]["id"]],
-    )
-    wiki.save_page("并发新页", "整理期间新写入的页面", description="新页", source_ids=[src_concurrent[0]["id"]])
-    # (b) 用户主动删除了「待删除页」
-    wiki.delete_page("待删除页")
-
-    allow_finish.set()
-    done = wiki.dream_worker.wait(started["id"], timeout=5)
-    assert done["status"] == "completed"
-
-    # 要点 5 & 6：检查切换预览
-    preview = wiki.dream_worker.apply_preview(started["id"])
-    assert preview["can_apply"] is True
-    assert [m["name"] for m in preview["concurrent_modified"]] == ["Redis 缓存"]
-    assert [a["name"] for a in preview["concurrent_added"]] == ["并发新页"]
-    assert preview["excluded_deleted"] == ["待删除页"]
-    assert "排除" in preview["warning"]
-
-    # 要点 9：模拟一个正在进行的后台提取，它在切换前读取了「QRClaw 配置」旧快照
-    stale_snapshot = wiki.get_page("QRClaw 配置")
-    inflight_sources = wiki.provenance.capture(
-        [{"uuid": "u_inflight", "role": "user", "content": "补充日志级别为 INFO"}],
-        "sess-inflight",
-    )
-    proposal = ExtractionSchema(
-        needs_update=True,
-        pages=[WikiPageSchema(
-            action="append",
-            name="QRClaw 配置",
-            content="日志级别 INFO",
-            source_ids=[inflight_sources[0]["id"]],
-        )],
-    )
-    extraction_entered = threading.Event()
-    switch_completed = threading.Event()
-    analyzer = MagicMock()
-
-    def slow_consolidate(**kwargs):
-        if not switch_completed.is_set():
-            extraction_entered.set()
-            assert switch_completed.wait(timeout=5)
-            return ConsolidatePageSchema(content=kwargs["existing_content"] + "\n基于旧库的过期合并")
-        return ConsolidatePageSchema(content=kwargs["existing_content"] + "\n日志级别 INFO")
-
-    analyzer.consolidate.side_effect = slow_consolidate
-    runner = ExtractionRunner(wiki, llm_analyzer=analyzer)
-
-    err_holder: list[Exception] = []
-
-    def run_inflight():
-        try:
-            runner.process_extraction_result(proposal, sources=inflight_sources, batch_id="b-inflight")
-        except Exception as exc:
-            err_holder.append(exc)
-
-    t = threading.Thread(target=run_inflight)
-    t.start()
-    assert extraction_entered.wait(timeout=5)
-
-    # 执行切换（carry_over=True）
-    applied = wiki.dream_worker.apply(started["id"], carry_over=True)
-    switch_completed.set()
-    t.join(timeout=5)
-
-    # 正在进行的提取因为版本号已在切换中递增而 CAS 失败，不会把旧库内容写回新库
-    assert len(err_holder) == 1
-    assert isinstance(err_holder[0], RuntimeError)
-
-    # 要点 7：验证新库状态、整库归档、索引重建和版本号单调递增
-    assert applied["applied"] is True
-    store_versions = wiki.store_versions.list_versions()
-    assert len(store_versions) == 1 and store_versions[0]["id"] == applied["archived_version"]
-
-    dream_cfg_page = wiki.get_page("QRClaw 配置")
-    assert dream_cfg_page.content == "整理后的新配置 new-flag=true"
-    assert dream_cfg_page.status == "legacy"
-    assert dream_cfg_page.source_ids == []
-    assert dream_cfg_page.revision > stale_snapshot.revision
-    assert read_wiki_content(wiki, "QRClaw 配置")["source_status"] == "来源未追溯"
-
-    # 带上的并发页面保留了最新正文与来源状态
-    carried_redis = wiki.get_page("Redis 缓存")
-    assert carried_redis.content == "并发更新：Redis TTL 600 秒"
-    assert carried_redis.status == "ready"
-    assert carried_redis.source_ids == [src_concurrent[0]["id"]]
-    assert wiki.get_page("并发新页") is not None
-
-    # 整理期间用户删除的页面被排除，做梦移除的旧页面也不在新库中
-    assert wiki.get_page("待删除页") is None
-    assert wiki.get_page("旧散乱笔记") is None
-    index_names = {e["name"] for e in wiki.index.all_entries()}
-    assert index_names == {"QRClaw 配置", "QRClaw 架构总览", "Redis 缓存", "并发新页"}
-
-    # 要点 9 续：失败的提取批次基于切换后的新库重试成功！
-    assert runner.process_extraction_result(proposal, sources=inflight_sources, batch_id="b-inflight") == 1
-    updated_cfg = wiki.get_page("QRClaw 配置")
-    assert "整理后的新配置 new-flag=true" in updated_cfg.content
-    assert "日志级别 INFO" in updated_cfg.content
-    assert "old-flag=true" not in updated_cfg.content
-
-    # 要点 8：旧基线在切换时已被清除；刚刚追加的新来源此时触发了基于「做梦新正文」的新基线。
-    # 撤销刚刚那条新来源后，repair 重建只包含做梦新正文，绝不会复活切换前的 old-flag=true！
-    wiki.provenance.invalidate("sess-inflight")
-    repair_llm = wiki.repair_worker.runner.llm_analyzer
-    repair_llm.consolidate.return_value = ConsolidatePageSchema(
-        content="整理后的新配置 new-flag=true", tags=[], related=[]
-    )
-    assert wiki.repair_worker.process_due(force=True) == 1
-    repair_evidence = repair_llm.consolidate.call_args.kwargs["new_content"]
-    assert "整理后的新配置 new-flag=true" in repair_evidence
-    assert "old-flag=true" not in repair_evidence
-
-    # 要点 10：被做梦移除的旧页面「旧散乱笔记」没有写删除标记，后续新对话提取可以正常重新创建！
-    assert "旧散乱笔记" not in wiki.provenance.read()["deleted_pages"]
-    fresh_src = wiki.provenance.capture(
-        [{"uuid": "u_recreate", "role": "user", "content": "重新整理一份新的散乱笔记"}],
-        "sess-recreate",
-    )
-    recreate_schema = ExtractionSchema(
-        needs_update=True,
-        pages=[WikiPageSchema(
-            action="create",
-            name="旧散乱笔记",
-            content="全新创建的笔记内容",
-            source_ids=[fresh_src[0]["id"]],
-        )],
-    )
-    assert ExtractionRunner(wiki).process_extraction_result(recreate_schema, sources=fresh_src) == 1
-    recreated = wiki.get_page("旧散乱笔记")
-    assert recreated is not None and recreated.revision > p_old.revision
-
-
-# ── 要点 11：整库回退与保留策略 ──────────────────────────────────────────────
-
-def test_store_versions_restore_and_retention_policy(wiki, monkeypatch):
-    """整库回退恢复目标版本并将当前库自动归档；保留策略遵守 30 天与至少 5 份。"""
-    p1 = wiki.save_page("页面甲", "第一版甲", description="甲")
-    v1 = wiki.store_versions.archive_current(reason="初始备份")
-
-    wiki.save_page("页面甲", "第二版甲", description="甲更新")
-    wiki.save_page("页面乙", "新增乙", description="乙")
-
-    res = wiki.store_versions.restore(v1["id"])
-    assert res["restored_version"] == v1["id"]
-    assert wiki.get_page("页面甲").content == "第一版甲"
-    assert wiki.get_page("页面甲").revision > p1.revision
-    assert wiki.get_page("页面乙") is None
-
-    # 当前库在回退前也被归档了，现在至少有 2 份整库版本
-    versions = wiki.store_versions.list_versions()
-    assert len(versions) == 2
-
-    # 测试整库清理策略：先放宽上限写入 8 份超过 30 天的旧归档，再按保留最近 5 份清理
-    monkeypatch.setattr(settings.memory, "store_versions_keep", 20)
-    monkeypatch.setattr(settings.memory, "store_versions_days", 30)
-    old_ts = time.time() - 40 * 86400
-    for idx in range(6):
-        meta = wiki.store_versions.archive_current(reason=f"旧归档-{idx}")
-        meta_path = wiki.store_versions._version_dir(meta["id"]) / "meta.json"
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
-        data["created_at"] = old_ts + idx
-        meta_path.write_text(json.dumps(data), encoding="utf-8")
-
-    monkeypatch.setattr(settings.memory, "store_versions_keep", 5)
-    removed = wiki.store_versions.cleanup()
-    assert removed == 3
-    remaining = wiki.store_versions.list_versions()
-    assert len(remaining) == 5
-
-
-# ── 要点 12：取消、步数上限、Token 上限、服务重启恢复与归档丢弃 ─────────────────
-
-def test_dream_cancel_limits_restart_recovery_and_archive(workspace, wiki, monkeypatch):
-    """验证取消、步数超限、Token 超限、服务重启中断恢复，均正确记录状态并保留已改副本。"""
-    wiki.save_page("原页面", "原始内容")
-
-    # 1. 运行中取消：保留副本已写出的页面
-    entered = threading.Event()
-    proceed = threading.Event()
-
-    def step_then_wait(_msgs):
-        entered.set()
-        assert proceed.wait(timeout=5)
-        return LLMResponse(
-            content="先建一页",
-            tool_calls=[ToolCall("c1", "memory_create", json.dumps({"name": "半成品页", "content": "已整理部分"}))],
-            finish_reason="tool_calls",
-        )
-
-    llm_cancel = ScriptedDreamLLM([step_then_wait, LLMResponse(content="后续步骤")])
-    d_cancel = wiki.dream_worker.start(session_ids=[], llm_service=llm_cancel, background=True)
-    assert entered.wait(timeout=5)
-    wiki.dream_worker.cancel(d_cancel["id"])
-    proceed.set()
-    res_cancel = wiki.dream_worker.wait(d_cancel["id"], timeout=5)
-    assert res_cancel["status"] == "canceled"
-    assert wiki.dream_worker.get_dream_page(d_cancel["id"], "半成品页")["content"] == "已整理部分"
-
-    # 2. 超出最大步数上限
-    monkeypatch.setattr(settings.memory, "dream_max_steps", 2)
-    llm_steps = ScriptedDreamLLM([
-        LLMResponse(content="", tool_calls=[ToolCall("s1", "memory_view", "{}")], finish_reason="tool_calls"),
-        LLMResponse(content="", tool_calls=[ToolCall("s2", "memory_create", json.dumps({"name": "步数页", "content": "保留"}))], finish_reason="tool_calls"),
-        LLMResponse(content="不会到第三步"),
-    ])
-    res_steps = wiki.dream_worker.start(session_ids=[], llm_service=llm_steps, background=False)
-    assert res_steps["status"] == "failed"
-    assert "步数" in res_steps["error"]
-    assert wiki.dream_worker.get_dream_page(res_steps["id"], "步数页")["content"] == "保留"
-    monkeypatch.setattr(settings.memory, "dream_max_steps", 200)
-
-    # 3. 超出单次 Token 上限
-    monkeypatch.setattr(settings.memory, "dream_max_tokens", 500)
-    llm_tokens = ScriptedDreamLLM([
-        LLMResponse(
-            content="",
-            tool_calls=[ToolCall("t1", "memory_create", json.dumps({"name": "高耗页", "content": "已保存副本"}))],
-            finish_reason="tool_calls",
-            prompt_tokens=400,
-            completion_tokens=200,
-            total_tokens=600,
-        ),
-    ])
-    res_tokens = wiki.dream_worker.start(session_ids=[], llm_service=llm_tokens, background=False)
-    assert res_tokens["status"] == "failed"
-    assert "Token" in res_tokens["error"]
-    assert wiki.dream_worker.get_dream_page(res_tokens["id"], "高耗页")["content"] == "已保存副本"
-    monkeypatch.setattr(settings.memory, "dream_max_tokens", 2_000_000)
-
-    # 4. 模拟服务崩溃遗留 running 任务 → create_app 启动时自动标记为 failed（服务重启中断）且保留副本
-    crashed_id = "drm_20261126_010000_crash1"
-    crashed_dir = wiki.dream_worker._dream_dir(crashed_id)
-    (crashed_dir / "pages").mkdir(parents=True, exist_ok=True)
-    (crashed_dir / "pages" / "崩溃前页.md").write_text("崩溃前保存的正文", encoding="utf-8")
-    (crashed_dir / "dream.json").write_text(
-        json.dumps({"id": crashed_id, "status": "running", "session_ids": [], "base_revisions": {}, "created_at": time.time()}),
-        encoding="utf-8",
-    )
-    with TestClient(create_app(workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)):
-        recovered = wiki.dream_worker.get_dream(crashed_id)
-        assert recovered["status"] == "failed"
-        assert recovered["error"] == "服务重启中断"
-        assert (crashed_dir / "pages" / "崩溃前页.md").exists()
-
-    # 5. 放弃并归档：删除副本目录，默认列表不再显示
-    archived = wiki.dream_worker.archive(crashed_id)
-    assert archived["archived_at"] is not None
-    assert not (crashed_dir / "pages").exists()
-    listed_ids = [item["id"] for item in wiki.dream_worker.list_dreams()["items"]]
-    assert crashed_id not in listed_ids
-    all_ids = [item["id"] for item in wiki.dream_worker.list_dreams(include_archived=True)["items"]]
-    assert crashed_id in all_ids
-
-
-# ── 要点 13 & 14：单页历史版本、撤销消息同步删除历史、单页回滚生成 manual 来源 ────
-
-def test_page_history_purge_on_withdrawal_and_manual_restore(workspace, wiki, monkeypatch):
-    """删除聊天消息同步清除关联单页历史版本；单页回滚复用 manual_edit 生成 manual 来源且版本号递增。"""
-    s1 = wiki.provenance.capture([{"uuid": "m1", "role": "user", "content": "常用语言是 Python"}], "s-hist")
-    s2 = wiki.provenance.capture([{"uuid": "m2", "role": "user", "content": "私有测试密钥 key-123"}], "s-hist")
-
-    # r1: 只引用 s1
-    p_r1 = wiki.save_page("开发偏好", "常用语言是 Python", description="v1", source_ids=[s1[0]["id"]])
-    assert p_r1.revision == 1
-    # r2: 引用 s1 + s2（此时 r1 被自动存入 .history/开发偏好/r1.md）
-    p_r2 = wiki.save_page(
-        "开发偏好",
-        "常用语言是 Python；私有测试密钥 key-123",
-        description="v2",
-        source_ids=[s1[0]["id"], s2[0]["id"]],
-    )
-    assert p_r2.revision == 2
-    # r3: 再次更新（此时 r2 被自动存入 .history/开发偏好/r2.md）
-    p_r3 = wiki.save_page(
-        "开发偏好",
-        "常用语言是 Python；私有测试密钥 key-123；使用 pytest",
-        description="v3",
-        source_ids=[s1[0]["id"], s2[0]["id"]],
-    )
-    assert p_r3.revision == 3
-    assert [h["revision"] for h in wiki.history.list_versions("开发偏好")] == [2, 1]
-
-    # 要点 13：用户撤销消息 m2（s2） → 引用 s2 的 r2.md 必须被同步彻底删除，而仅引用 s1 的 r1.md 保留！
-    wiki.provenance.invalidate("s-hist", {"m2"})
-    versions_after_invalidate = wiki.history.list_versions("开发偏好")
-    assert [h["revision"] for h in versions_after_invalidate] == [1]
-    history_dir = wiki.history._page_dir("开发偏好")
-    for f in history_dir.glob("*.md"):
-        assert "key-123" not in f.read_text(encoding="utf-8")
-
-    # 先让 repair 完成，再验证要点 14：单页回滚到 r1
-    wiki.repair_worker.runner.llm_analyzer.consolidate.return_value = ConsolidatePageSchema(
-        content="常用语言是 Python（修复版）", tags=[], related=[]
-    )
-    assert wiki.repair_worker.process_due(force=True) == 1
-    repaired = wiki.get_page("开发偏好")
-
-    # 错误的 current_revision 会被拒绝
+def run_dream(memory, script, session_ids=("s1", "s2"), instructions=""):
+    memory.dreams.llm = ScriptedLLM(script)
+    dream = memory.dreams.start(list(session_ids), instructions, background=False)
+    return memory.dreams.run(dream["id"]), memory.dreams.llm
+
+
+# ── 工作流 ────────────────────────────────────────────────────────────────────
+
+def test_full_dream_runs_analyzers_then_organizer_and_applies(env):
+    memory, sessions = env
+    seed(memory, sessions)
+    dream, llm = run_dream(memory, happy_script(), instructions="关注语言偏好")
+    assert dream["status"] == "completed" and dream["stage"] == "done"
+    assert [s["status"] for s in dream["sessions"]] == ["done", "done"]
+    assert dream["organizer"]["summary"] == "把旧笔记B 并进了旧笔记A"
+    assert dream["usage"]["input_tokens"] > 0
+    check = dream["check"]
+    assert check["added"] == ["项目依赖"] and check["changed"] == ["偏好"] and check["merged"] == {"旧笔记B": "旧笔记A"}
+    # 角色只看到自己的工具；整理员调用分析员工具被拒绝，并记进过程记录。
+    analyzer_tools = next(tools for role, tools, _ in llm.seen if role == "s1")
+    organizer_tools = next(tools for role, tools, _ in llm.seen if role == "organizer")
+    assert "transcript_read" in analyzer_tools and "memory_mark_merged" not in analyzer_tools
+    assert "memory_mark_merged" in organizer_tools and "transcript_read" not in organizer_tools
+    steps = memory.dreams.steps(dream["id"], "organizer")
+    assert steps["steps"][0]["tools"][1]["result"] == "错误：你没有工具 transcript_read"
+    assert memory.dreams.steps(dream["id"], "analyzer-01")["changes"] == [{"action": "update", "page": "偏好"}]
+    # 任务说明里带上了整理方向。
+    assert "关注语言偏好" in llm.seen[0][2][1]["content"]
+    # 运行期间原库不变。
+    assert memory.get_page("偏好").content == "回答用中文" and memory.page_exists("旧笔记B")
+    assert memory.dreams.page(dream["id"], "偏好")["new"]["content"] == "回答和代码注释都用中文"
+
+    memory.save_page("整理期间新增", "新知识", description="整理期间写入")
+    preview = memory.dreams.apply_preview(dream["id"])
+    assert preview["changed_since_start"] == ["整理期间新增"]
+    result = memory.dreams.apply(dream["id"])
+    assert result["backup"]["reason"] == "记忆整理前自动保存"
+    page = memory.get_page("偏好")
+    assert page.content == "回答和代码注释都用中文" and page.status == "legacy" and page.source_ids == []
+    assert memory.retrievable(page)
+    assert memory.get_page("项目依赖").content == "qrclaw 用 uv 管理依赖"
+    assert not memory.page_exists("旧笔记B") and memory.page_exists("整理期间新增") and memory.page_exists("旧笔记A")
+    state = memory.provenance.read()
+    assert "旧笔记B" not in state["deleted_pages"] and "偏好" not in state["baselines"]
+    assert memory.history.list("偏好")[0]["actor"] == "dream"
+    assert sorted(e["name"] for e in json.loads((memory.memory_dir / "index.json").read_text())["pages"]) == [
+        "偏好", "整理期间新增", "旧笔记A", "项目依赖"]
     with pytest.raises(RuntimeError):
-        wiki.history.restore("开发偏好", 1, current_revision=repaired.revision - 1)
-
-    restored = wiki.history.restore("开发偏好", 1, current_revision=repaired.revision)
-    assert restored.revision > repaired.revision
-    assert restored.content == "常用语言是 Python"
-    assert restored.status == "ready"
-    detail = wiki.provenance.detail(restored)
-    assert detail["sources"][0]["kind"] == "manual"
-
-    # 单页历史保留策略：超过 20 个且早于 30 天的旧快照被清理，最近至少保留 20 个
-    monkeypatch.setattr(settings.memory, "history_keep", 3)
-    monkeypatch.setattr(settings.memory, "history_days", 30)
-    old_time = time.time() - 45 * 86400
-    for idx in range(5):
-        wiki.save_page("清理测试页", f"内容 {idx}", description=f"d{idx}")
-    pdir = wiki.history._page_dir("清理测试页")
-    for rfile in pdir.glob("r*.md"):
-        os.utime(rfile, (old_time, old_time))
-    removed = wiki.history.cleanup_page("清理测试页")
-    assert removed >= 1
-    assert len(wiki.history.list_versions("清理测试页")) == 3
+        memory.dreams.apply(dream["id"])
+    # 不满意可以整体退回到整理前。
+    memory.store_versions.restore(result["backup"]["id"])
+    assert memory.get_page("偏好").content == "回答用中文" and memory.page_exists("旧笔记B")
 
 
-# ── 第七节 & 第八节：全套 HTTP 接口与配置覆盖验证 ─────────────────────────────
+def test_failed_analyzer_is_recorded_and_others_continue(env):
+    memory, sessions = env
+    seed(memory, sessions)
+    script = happy_script()
+    script["s1"] = [RuntimeError("模型超时")]
+    dream, _ = run_dream(memory, script)
+    assert dream["status"] == "completed"
+    assert [(s["status"], s["error"]) for s in dream["sessions"]] == [("failed", "模型超时"), ("done", None)]
+    assert dream["check"]["added"] == ["项目依赖"]
 
-def test_dream_and_version_http_endpoints_and_config_overrides(workspace, wiki, monkeypatch):
-    """验证 /v1/wiki/dreams、/store-versions、/pages/{name}/history、/status 及配置项映射。"""
-    cfg = load_settings(
-        {"memory": {"dream_default_sessions": 15, "history_keep": 25}},
-        env={"MEMORY_DREAM_MAX_STEPS": "88", "MEMORY_STORE_VERSIONS_KEEP": "8"},
-    )
-    assert cfg.memory.dream_default_sessions == 15
-    assert cfg.memory.dream_max_steps == 88
-    assert cfg.memory.store_versions_keep == 8
-    assert cfg.memory.history_keep == 25
 
-    wiki.save_page("API测试页", "初始正文 v1", description="初版")
-    wiki.save_page("API测试页", "修改后正文 v2", description="二版")
+def test_failed_organizer_keeps_analyzer_results_as_partial(env):
+    """整理员出错但分析员改过页面：任务照常检查并完成，标为部分完成，分析员的成果可以切换。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    script = happy_script()
+    script["organizer"] = [RuntimeError("整理崩了")]
+    dream, _ = run_dream(memory, script)
+    assert dream["status"] == "completed" and dream["stage"] == "done" and dream["error"] is None
+    assert dream["partial_reason"] == "整理员运行失败：整理崩了"
+    assert dream["organizer"]["status"] == "failed" and dream["organizer"]["error"] == "整理崩了"
+    assert dream["check"]["added"] == ["项目依赖"] and dream["check"]["changed"] == ["偏好"] and dream["check"]["merged"] == {}
+    assert memory.dreams.page(dream["id"], "项目依赖")["new"] is not None
+    assert memory.dreams.list()[0]["partial_reason"] == "整理员运行失败：整理崩了"
+    assert memory.dreams.apply_preview(dream["id"])["check"] == dream["check"]
+    memory.dreams.apply(dream["id"])
+    assert memory.get_page("项目依赖").content == "qrclaw 用 uv 管理依赖"
+    assert memory.get_page("偏好").content == "回答和代码注释都用中文" and memory.page_exists("旧笔记B")
+    memory.dreams.archive(dream["id"])
+    assert not (memory.dreams._dir(dream["id"]) / "pages").exists()
 
-    fake_llm = ScriptedDreamLLM([
-        LLMResponse(
-            content="查看目录并新增总结页",
-            tool_calls=[
-                ToolCall("v1", "memory_view", "{}"),
-                ToolCall("c1", "memory_create", json.dumps({
-                    "name": "API整理总结",
-                    "content": "通过 HTTP 接口完成整理的总结内容。",
-                    "description": "整理总结",
-                    "tags": ["API"],
-                }, ensure_ascii=False)),
-            ],
-            finish_reason="tool_calls",
-            prompt_tokens=50,
-            completion_tokens=30,
-            total_tokens=80,
-        ),
-        LLMResponse(content="全部整理完毕", prompt_tokens=30, completion_tokens=10, total_tokens=40),
-    ])
-    monkeypatch.setattr("qrclaw.llm_service.get_llm_service", lambda: fake_llm)
 
-    with TestClient(create_app(workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
-        # 1. 单页历史查询与回滚接口
-        hist = client.get("/v1/wiki/pages/API测试页/history").json()
-        assert hist["total"] == 1 and hist["items"][0]["revision"] == 1
-        snap = client.get("/v1/wiki/pages/API测试页/history/1").json()
-        assert snap["content"] == "初始正文 v1"
-        assert client.post("/v1/wiki/pages/API测试页/restore", json={"revision": 1, "current_revision": 999}).status_code == 409
-        restored = client.post("/v1/wiki/pages/API测试页/restore", json={"revision": 1, "current_revision": 2})
-        assert restored.status_code == 200
-        assert restored.json()["content"] == "初始正文 v1"
-        assert restored.json()["revision"] == 3
+def test_failed_organizer_without_analyzer_changes_fails_the_dream_but_keeps_the_copy(env):
+    """分析员一处都没改、整理员又出错：没有成果可保留，整次失败；副本保留可查看，可以放弃。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    script = {"s1": [reply(call("transcript_read")), reply(text="没有要记的")], "s2": [reply(text="没有要记的")],
+              "organizer": [RuntimeError("整理崩了")]}
+    dream, _ = run_dream(memory, script)
+    assert dream["status"] == "failed" and "整理崩了" in dream["error"]
+    assert dream["partial_reason"] is None and dream["organizer"]["status"] == "failed"
+    assert [s["changes"] for s in dream["sessions"]] == [0, 0]
+    assert memory.dreams.page(dream["id"], "偏好")["new"] is not None
+    with pytest.raises(RuntimeError):
+        memory.dreams.apply(dream["id"])
+    memory.dreams.archive(dream["id"])
+    assert not (memory.dreams._dir(dream["id"]) / "pages").exists()
 
-        # 2. 发起做梦、查询详情、浏览新库、读取 transcript、切换预览与正式切换
-        created_resp = client.post("/v1/wiki/dreams", json={"instructions": "提炼 API 总结"})
-        assert created_resp.status_code == 200
-        dream_id = created_resp.json()["id"]
-        wiki.dream_worker.wait(dream_id, timeout=5)
 
-        dreams_list = client.get("/v1/wiki/dreams").json()
-        assert dreams_list["total"] >= 1 and dreams_list["items"][0]["id"] == dream_id
+def test_cancel_stops_before_the_next_step(env, monkeypatch):
+    memory, sessions = env
+    seed(memory, sessions)
+    monkeypatch.setattr(memory.dreams.settings, "dream_parallel", 1)  # 每组一个：取消后下一组不再开始
+    holder = {}
 
-        dream_detail = client.get(f"/v1/wiki/dreams/{dream_id}").json()
-        assert dream_detail["status"] == "completed"
-        assert any(a["name"] == "API整理总结" for a in dream_detail["diff"]["added"])
+    def first(messages):
+        memory.dreams.cancel(holder["id"])
+        return reply(call("transcript_read"))
+    memory.dreams.llm = ScriptedLLM({"s1": [first], "s2": [], "organizer": []})
+    holder["id"] = memory.dreams.start(["s1", "s2"], background=False)["id"]
+    dream = memory.dreams.run(holder["id"])
+    assert dream["status"] == "canceled" and dream["sessions"][0]["status"] == "canceled"
+    assert dream["sessions"][1]["status"] == "pending"
 
-        dpages = client.get(f"/v1/wiki/dreams/{dream_id}/pages").json()
-        assert any(p["name"] == "API整理总结" for p in dpages["items"])
-        dpage_detail = client.get(f"/v1/wiki/dreams/{dream_id}/pages/API整理总结").json()
-        assert "HTTP 接口" in dpage_detail["content"]
 
-        trans = client.get(f"/v1/wiki/dreams/{dream_id}/transcript").json()
-        assert trans["total"] == 2
-        assert trans["items"][0]["tool_calls"][0]["name"] == "memory_view"
+def test_analyzers_run_in_parallel_groups(env, monkeypatch):
+    """同一组的分析员同时跑；一组全部跑完才开始下一组；给整理员的总结按会话顺序。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    session_file(sessions, "s3", [{"uuid": "e", "role": "user", "content": "部署用 Docker"}], title="部署方式")
+    monkeypatch.setattr(memory.dreams.settings, "dream_parallel", 2)
+    both_started = threading.Barrier(2, timeout=5)
+    finished = []
 
-        preview = client.get(f"/v1/wiki/dreams/{dream_id}/apply-preview").json()
-        assert preview["can_apply"] is True
+    def first_group(key):
+        def step(messages):
+            both_started.wait()  # 只有 s1、s2 同时在跑才能过这道关，串行会超时
+            return reply(text=f"{key} 完成")
+        return step
 
-        apply_res = client.post(f"/v1/wiki/dreams/{dream_id}/apply", json={"carry_over": True})
-        assert apply_res.status_code == 200
-        archived_ver = apply_res.json()["archived_version"]
-        assert client.get("/v1/wiki/pages/API整理总结").status_code == 200
+    def third(messages):
+        assert sorted(finished) == ["s1", "s2"], "第二组要等第一组全部跑完"
+        return reply(text="s3 完成")
 
-        # 3. 整库版本查询与回退接口
-        sv_list = client.get("/v1/wiki/store-versions").json()
-        assert any(v["id"] == archived_ver for v in sv_list["items"])
-        sv_restore = client.post(f"/v1/wiki/store-versions/{archived_ver}/restore")
-        assert sv_restore.status_code == 200
-        assert client.get("/v1/wiki/pages/API整理总结").status_code == 404
-        assert client.get("/v1/wiki/pages/API测试页").json()["content"] == "初始正文 v1"
+    class Recording(ScriptedLLM):
+        def chat(self, messages, tools=None, **_):
+            response = super().chat(messages, tools=tools)
+            task = messages[1]["content"]
+            finished.extend(key for key in ("s1", "s2") if key in task and response.content)
+            return response
+    memory.dreams.llm = Recording({"s1": [first_group("s1")], "s2": [first_group("s2")], "s3": [third], "organizer": []})
+    dream = memory.dreams.run(memory.dreams.start(["s1", "s2", "s3"], background=False)["id"])
+    assert dream["status"] == "completed"
+    assert [s["status"] for s in dream["sessions"]] == ["done", "done", "done"]
+    organizer_task = next(m for role, _, m in memory.dreams.llm.seen if role == "organizer")[1]["content"]
+    assert organizer_task.index("s1 完成") < organizer_task.index("s2 完成") < organizer_task.index("s3 完成")
 
-        # 4. 运行中的做梦计入 /v1/wiki/status 的 pending
-        running_id = "drm_20261126_020000_run001"
-        rdir = wiki.dream_worker._dream_dir(running_id)
-        rdir.mkdir(parents=True, exist_ok=True)
-        (rdir / "dream.json").write_text(
-            json.dumps({"id": running_id, "status": "running", "session_ids": [], "base_revisions": {}, "created_at": time.time()}),
-            encoding="utf-8",
-        )
-        st = client.get("/v1/wiki/status").json()
-        assert st["active_dreams"] >= 1 and st["pending"] >= 1
-        assert client.post(f"/v1/wiki/dreams/{running_id}/cancel").status_code == 200
+
+def test_parallel_edits_to_one_page_are_not_lost(tmp_path):
+    """两个分析员同时改同一页的不同段落：读改写在锁里完成，两处改动都在。"""
+    pages = tmp_path / "copy"
+    pages.mkdir()
+    shared = dream_tools.DreamToolContext(pages_dir=pages).lock
+    dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages, lock=shared))
+    try:
+        execute("memory_create", json.dumps({"name": "页", "description": "d", "content": "\n".join(f"第{i}段" for i in range(40))}))
+    finally:
+        dream_tools.set_context(None)
+    gate = threading.Barrier(2, timeout=5)
+    results = []
+
+    def analyst(numbers):
+        dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages, lock=shared))
+        try:
+            gate.wait()
+            for i in numbers:
+                results.append(execute("memory_str_replace", json.dumps({"name": "页", "old_str": f"第{i}段", "new_str": f"第{i}段已改"})))
+        finally:
+            dream_tools.set_context(None)
+    threads = [threading.Thread(target=analyst, args=(range(start, 40, 2),)) for start in (0, 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert all(r.startswith("已修改") for r in results) and len(results) == 40
+    dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages))
+    try:
+        content = json.loads(execute("memory_read", json.dumps({"name": "页", "limit": 400})))["content"]
+    finally:
+        dream_tools.set_context(None)
+    assert content.count("已改") == 40
+
+
+def test_max_steps_counts_as_done_for_analyzers_and_incomplete_for_organizer(env, monkeypatch):
+    """分析员步数用完仍算跑完；整理员步数用完记为没整理完，任务照常完成，标为部分完成，已做的整理保留。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    monkeypatch.setattr(memory.dreams.settings, "dream_max_steps", 2)
+    script = happy_script()
+    script["s1"] = [reply(call("transcript_read"))] * 5
+    dream, _ = run_dream(memory, script)  # 整理员剧本要 3 步，第 2 步做完合并后被步数上限截断
+    assert dream["sessions"][0]["status"] == "done" and "上限" in dream["sessions"][0]["summary"]
+    assert dream["organizer"]["status"] == "incomplete" and dream["organizer"]["steps"] == 2
+    assert dream["status"] == "completed" and dream["stage"] == "done" and dream["error"] is None
+    assert dream["partial_reason"] == "整理员达到 2 步上限，没有整理完"
+    assert dream["check"]["merged"] == {"旧笔记B": "旧笔记A"}
+    memory.dreams.apply(dream["id"])
+    assert not memory.page_exists("旧笔记B")
+
+
+def test_partial_reason_in_list_and_old_records_without_it(env):
+    """新任务的 partial_reason 为 null；旧记录没有这个字段时 get 和 list 都按 null 处理。"""
+    memory, sessions = env
+    seed(memory, sessions)
+    dream, _ = run_dream(memory, happy_script())
+    assert dream["partial_reason"] is None and dream["organizer"]["status"] == "done"
+    assert memory.dreams.list()[0]["partial_reason"] is None
+    path = memory.dreams._dir(dream["id"]) / "dream.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.pop("partial_reason")
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert memory.dreams.get(dream["id"])["partial_reason"] is None
+    assert memory.dreams.list()[0]["partial_reason"] is None
+    memory.dreams.apply(dream["id"])  # 旧记录照常可以切换
+
+
+def test_check_resolves_merge_markers_and_restores_bad_pages(env):
+    memory, sessions = env
+    seed(memory, sessions)
+    memory.save_page("会被删", "临时", description="x")
+    script = {"s1": [reply(text="无")], "s2": [reply(text="无")], "organizer": []}
+    memory.dreams.llm = ScriptedLLM(script)
+    dream = memory.dreams.start(["s1", "s2"], background=False)
+    memory.dreams._prepare(dream["id"])
+    pages = memory.dreams._dir(dream["id"]) / "pages"
+    dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages))
+    try:
+        assert execute("memory_mark_merged", json.dumps({"name": "旧笔记B", "target": "旧笔记A"})).startswith("已把")
+        assert execute("memory_create", json.dumps({"name": "链头", "description": "d", "content": "x"})).startswith("已新建")
+        assert execute("memory_mark_merged", json.dumps({"name": "链头", "target": "旧笔记B"})).startswith("错误")
+    finally:
+        dream_tools.set_context(None)
+    (pages / "偏好.md").write_text("---\nrevision: -1\n---\n坏的", encoding="utf-8")
+    (pages / "孤儿.md").write_text("已合并到 [[不存在的页]]", encoding="utf-8")
+    memory.delete_page("会被删")
+    check = memory.dreams.check(dream["id"])
+    assert check["merged"] == {"旧笔记B": "旧笔记A"}
+    assert memory.dreams.page(dream["id"], "偏好")["new"]["content"] == "回答用中文"
+    details = {p["page"]: p["detail"] for p in check["problems"]}
+    assert "无法解析" in details["偏好"] and "目标页不存在" in details["孤儿"] and "已被你删除" in details["会被删"]
+    assert not (pages / "孤儿.md").exists() and not (pages / "会被删.md").exists()
+
+
+# ── 工具与边界 ────────────────────────────────────────────────────────────────
+
+def test_dream_tools_only_touch_the_copy(env, tmp_path):
+    memory, _ = env
+    pages = tmp_path / "copy"
+    pages.mkdir()
+    transcript = tmp_path / "t.md"
+    transcript.write_text("x" * 1200, encoding="utf-8")
+    dream_tools.set_context(dream_tools.DreamToolContext(pages_dir=pages, transcript=transcript, page_max_bytes=600))
+    try:
+        for bad in ("../越界", "a/b", "x\ny", " 空格"):
+            assert execute("memory_create", json.dumps({"name": bad, "description": "d", "content": "c"})).startswith("错误")
+        assert not (tmp_path / "越界.md").exists()
+        assert execute("memory_create", json.dumps({"name": "页", "description": "d", "content": "甲乙甲"})).startswith("已新建")
+        assert "出现了 2 次" in execute("memory_str_replace", json.dumps({"name": "页", "old_str": "甲", "new_str": "丙"}))
+        assert "超过" in execute("memory_str_replace", json.dumps({"name": "页", "old_str": "乙", "new_str": "长" * 400}))
+        assert "不存在" in execute("memory_read", json.dumps({"name": "没有"}))
+        execute("memory_create", json.dumps({"name": "部署", "description": "部署方式", "content": "qrclaw 用 Docker 部署到服务器"}))
+        found = json.loads(execute("memory_search", json.dumps({"query": "Docker 服务器"})))["pages"]
+        assert found[0]["name"] == "部署" and "Docker" in found[0]["snippet"], "多个关键词也要能找到"
+        first = json.loads(execute("transcript_read", json.dumps({"limit": 1000})))
+        assert first["next_offset"] == 1000
+        assert json.loads(execute("transcript_read", json.dumps({"offset": 1000})))["next_offset"] is None
+    finally:
+        dream_tools.set_context(None)
+    assert execute("memory_list", "{}").startswith("错误")
+
+
+def test_main_and_sub_agents_cannot_see_dream_tools():
+    for agent in (AgentType.MAIN, AgentType.SUB):
+        names = {schema["function"]["name"] for schema in get_schemas(agent)}
+        assert not names & {"memory_list", "memory_create", "memory_mark_merged", "transcript_read"}
+
+
+def test_candidates_default_to_recent_main_sessions_and_only_one_dream_runs(env):
+    memory, sessions = env
+    session_file(sessions, "新", [{"uuid": "1", "role": "user", "content": "最近的"}])
+    session_file(sessions, "旧", [{"uuid": "2", "role": "user", "content": "很久以前"}], age_days=30)
+    session_file(sessions, "sub-step-1-x", [{"uuid": "3", "role": "user", "content": "子任务"}])
+    session_file(sessions, "空", [])
+    assert [(c["id"], c["selected"]) for c in memory.dreams.candidates()] == [("新", True), ("旧", False)]
+    with pytest.raises(ValueError):
+        memory.dreams.start(["sub-step-1-x"], background=False)
+    dream = memory.dreams.start(None, background=False)
+    assert [s["id"] for s in dream["sessions"]] == ["新"]
+    with pytest.raises(RuntimeError):
+        memory.dreams.start(None, background=False)
+    memory.dreams.recover()
+    assert memory.dreams.get(dream["id"])["status"] == "failed"
+
+
+def test_dream_api_runs_in_background_and_applies(env, tmp_path):
+    memory, sessions = env
+    seed(memory, sessions)
+    memory.dreams.llm = ScriptedLLM(happy_script())
+    with TestClient(create_app(Workspace(_root=tmp_path)), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        candidates = client.get("/v1/wiki/dreams/candidates").json()["items"]
+        assert {c["id"] for c in candidates if c["selected"]} == {"s1", "s2"}
+        started = client.post("/v1/wiki/dreams", json={"session_ids": ["s1", "s2"]}).json()
+        thread = memory.dreams._threads.get(started["id"])
+        if thread:
+            thread.join(10)
+        detail = client.get(f"/v1/wiki/dreams/{started['id']}").json()
+        assert detail["status"] == "completed"
+        assert client.get(f"/v1/wiki/dreams/{started['id']}/steps/analyzer-02").json()["status"] == "done"
+        assert client.get(f"/v1/wiki/dreams/{started['id']}/steps/../x").status_code in (400, 404)
+        assert client.get(f"/v1/wiki/dreams/{started['id']}/pages/项目依赖").json()["current"] is None
+        assert client.get(f"/v1/wiki/dreams/{started['id']}/apply-preview").json()["changed_since_start"] == []
+        assert client.post(f"/v1/wiki/dreams/{started['id']}/cancel").status_code == 409
+        assert client.post(f"/v1/wiki/dreams/{started['id']}/apply", json={}).status_code == 200
+        assert client.get("/v1/wiki/pages/项目依赖").status_code == 200
+        assert client.post(f"/v1/wiki/dreams/{started['id']}/archive").json()["archived_at"]
+        assert client.get("/v1/wiki/dreams").json()["items"] == []
+        assert client.get("/v1/wiki/dreams/drm_bad").status_code == 400
+
+
+# ── 发起前预检 ────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def sized(env, monkeypatch):
+    """token 数按字符数算，结果可以精确核对；上下文上限固定为 10 万。"""
+    import qrclaw.config as config_module
+    from qrclaw.memory.wiki import dream as dream_module
+    monkeypatch.setattr(dream_module, "count_text_tokens", len)
+    monkeypatch.setattr(config_module.settings.llm, "max_tokens", 100000)
+    memory, sessions = env
+    seed(memory, sessions)
+    return memory, sessions, config_module.settings
+
+
+def store_files(memory, names):
+    return [memory.pages_dir / f"{name}.md" for name in names]
+
+
+def test_preflight_counts_the_same_pages_as_the_copy(sized):
+    """统计范围和复制到副本的一致：被标记删除的、无法解析的页面都不算。"""
+    memory, _, _ = sized
+    memory.save_page("会被删", "临时", description="x")
+    kept = memory._page_path("会被删").read_bytes()
+    memory.delete_page("会被删")
+    memory._page_path("会被删").write_bytes(kept)  # 文件还在，但已标记删除
+    (memory.pages_dir / "坏页.md").write_text("---\nrevision: -1\n---\n坏的", encoding="utf-8")
+    result = memory.dreams.preflight([])
+    files = store_files(memory, ["偏好", "旧笔记A", "旧笔记B"])
+    texts = [path.read_text(encoding="utf-8") for path in files]
+    assert result["store"] == {"pages": 3, "bytes": sum(path.stat().st_size for path in files),
+                               "tokens": sum(len(text) for text in texts)}
+    dream = memory.dreams.start(["s1"], background=False)
+    memory.dreams._prepare(dream["id"])
+    base = sorted(memory.dreams._dir(dream["id"]).joinpath("base").glob("*.md"))
+    assert [path.stem for path in base] == sorted(["偏好", "旧笔记A", "旧笔记B"])
+    assert sum(path.stat().st_size for path in base) == result["store"]["bytes"]
+
+
+def test_preflight_levels_and_limits(sized, monkeypatch):
+    memory, _, settings = sized
+    ok = memory.dreams.preflight()
+    assert set(ok) == {"level", "messages", "store", "limits", "sessions", "estimate"}
+    assert ok["level"] == "ok" and ok["messages"] == []
+    assert ok["limits"] == {"warn_pages": 60, "warn_bytes": 307200, "max_tokens": 40000, "context_tokens": 100000}
+    store = ok["store"]
+
+    # 页面数超过提醒线
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 2)
+    warn = memory.dreams.preflight()
+    assert warn["level"] == "warn" and len(warn["messages"]) == 1
+    assert "3 个页面" in warn["messages"][0] and "提醒线（2 个）" in warn["messages"][0] and "仍然可以发起" in warn["messages"][0]
+    assert warn["limits"]["warn_pages"] == 2
+
+    # 字节数超过提醒线
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 60)
+    monkeypatch.setattr(settings.memory, "dream_warn_bytes", 100)
+    warn = memory.dreams.preflight()
+    assert warn["level"] == "warn" and len(warn["messages"]) == 1
+    assert "KB" in warn["messages"][0] and "提醒线" in warn["messages"][0] and "可能整理不完" in warn["messages"][0]
+
+    # 两条都超：各说一句
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 1)
+    assert len(memory.dreams.preflight()["messages"]) == 2
+
+    # 预估 token 超过 上下文上限 × 比例：拒绝；上限每次现读，比例改了立即生效
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.001)
+    blocked = memory.dreams.preflight()
+    assert blocked["limits"]["max_tokens"] == 100 and store["tokens"] > 100
+    assert blocked["level"] == "blocked" and len(blocked["messages"]) == 1
+    assert "记忆库太大" in blocked["messages"][0] and "读不完" in blocked["messages"][0]
+    assert "上限（约 100 token）" in blocked["messages"][0]
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 1)
+    monkeypatch.setattr(settings.llm, "max_tokens", store["tokens"])
+    assert memory.dreams.preflight()["level"] == "warn", "刚好等于上限不算超"
+
+
+def test_readable_numbers():
+    from qrclaw.memory.wiki.dream import _readable
+    assert [_readable(n) for n in (38000, 194000, 485000, 100000, 9999, 0)] == [
+        "3.8 万", "19.4 万", "48.5 万", "10 万", "9999", "0"]
+
+
+def test_preflight_sessions_and_estimate(sized):
+    memory, _, _ = sized
+    titles = {item["id"]: item["title"] for item in memory.dreams.candidates()}
+    s1, s2 = (len(memory.dreams.transcript(item, titles[item])[0]) for item in ("s1", "s2"))
+    default = memory.dreams.preflight()
+    store = default["store"]["tokens"]
+    assert default["sessions"] == {"count": 2, "tokens": s1 + s2}
+    assert default["estimate"]["input_tokens"] == int((s1 + 8000) * 6 + (s2 + 8000) * 6 + (store * 1.2 + 3000) * 8)
+    picked = memory.dreams.preflight(["s2", "s2"])
+    assert picked["sessions"] == {"count": 1, "tokens": s2}
+    assert picked["estimate"]["input_tokens"] == int((s2 + 8000) * 6 + (store * 1.2 + 3000) * 8)
+    empty = memory.dreams.preflight([])
+    assert empty["sessions"] == {"count": 0, "tokens": 0}
+    assert empty["estimate"]["input_tokens"] == int((store * 1.2 + 3000) * 8)
+    with pytest.raises(ValueError, match="找不到会话：没有这个"):
+        memory.dreams.preflight(["s1", "没有这个"])
+
+
+def test_start_refuses_when_store_is_too_large(sized, monkeypatch):
+    """太大时三种发起方式都走 start，都被拒绝且不建任务目录；提醒档不拦截；已有整理在跑时先报那个。"""
+    from qrclaw.memory.wiki.dream import DreamTooLarge
+    memory, _, settings = sized
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.001)
+    expected = memory.dreams.preflight()["messages"][0]
+    for trigger in ("manual", "schedule", "chat"):
+        with pytest.raises(DreamTooLarge) as caught:
+            memory.dreams.start(["s1"], background=False, trigger=trigger)
+        assert isinstance(caught.value, ValueError) and str(caught.value) == expected
+    assert not memory.dreams.root.exists() or not list(memory.dreams.root.glob("drm_*"))
+
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.4)
+    monkeypatch.setattr(settings.memory, "dream_warn_pages", 1)
+    assert memory.dreams.preflight()["level"] == "warn"
+    dream = memory.dreams.start(["s1"], background=False)
+    assert dream["partial_reason"] is None
+    monkeypatch.setattr(settings.memory, "dream_max_context_ratio", 0.001)
+    with pytest.raises(RuntimeError):
+        memory.dreams.start(["s2"], background=False)
+
+
+def test_preflight_api_and_start_rejection(sized, tmp_path, monkeypatch):
+    memory, _, _ = sized
+    with TestClient(create_app(Workspace(_root=tmp_path)), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        import qrclaw.config as config_module  # 启动时可能重新加载配置，进入后再改当前的 settings
+        monkeypatch.setattr(config_module.settings.llm, "max_tokens", 100000)
+        result = client.post("/v1/wiki/dreams/preflight", json={}).json()
+        assert set(result) == {"level", "messages", "store", "limits", "sessions", "estimate"}
+        assert set(result["store"]) == {"pages", "bytes", "tokens"}
+        assert set(result["limits"]) == {"warn_pages", "warn_bytes", "max_tokens", "context_tokens"}
+        assert set(result["sessions"]) == {"count", "tokens"} and set(result["estimate"]) == {"input_tokens"}
+        assert result["level"] == "ok" and result["sessions"]["count"] == 2
+        assert client.post("/v1/wiki/dreams/preflight", json={"session_ids": None}).json() == result
+        assert client.post("/v1/wiki/dreams/preflight").json() == result
+        assert client.post("/v1/wiki/dreams/preflight", json={"session_ids": ["s1"]}).json()["sessions"]["count"] == 1
+        assert client.post("/v1/wiki/dreams/preflight", json={"session_ids": []}).json()["sessions"]["count"] == 0
+        missing = client.post("/v1/wiki/dreams/preflight", json={"session_ids": ["x"]})
+        assert missing.status_code == 400 and missing.json()["detail"] == "找不到会话：x"
+
+        monkeypatch.setattr(config_module.settings.memory, "dream_max_context_ratio", 0.001)
+        blocked = client.post("/v1/wiki/dreams/preflight", json={}).json()
+        assert blocked["level"] == "blocked"
+        refused = client.post("/v1/wiki/dreams", json={"session_ids": ["s1"]})
+        assert refused.status_code == 400 and refused.json()["detail"] == blocked["messages"][0]
+        assert client.get("/v1/wiki/dreams").json()["items"] == []

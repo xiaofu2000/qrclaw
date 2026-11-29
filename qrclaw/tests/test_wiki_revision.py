@@ -1,6 +1,5 @@
 """来源、用户确认、撤销、重建、并发及 Web 接口的完整记忆链路测试。"""
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
@@ -22,6 +21,14 @@ from qrclaw.server.session_service import SessionService
 from qrclaw.server.wiki_service import WikiService
 from qrclaw.workspace import Workspace
 from qrclaw.tools.wiki_tools import read_wiki_content, reset_wiki_reads, search_wiki
+
+
+def _patch_selector_llm(monkeypatch, reply):
+    """让 Wiki 选页模型按 reply(messages) 返回正文，不发起真实调用。"""
+    from types import SimpleNamespace
+    from qrclaw.providers.base import LLMResponse
+    monkeypatch.setattr("qrclaw.memory.wiki.selection.wiki_selector.get_llm_service",
+                        lambda: SimpleNamespace(chat=lambda messages: LLMResponse(content=reply(messages))))
 
 
 @pytest.fixture
@@ -75,7 +82,7 @@ def test_old_agent_request_cannot_restore_later_web_removal(wiki, tmp_path, monk
         assert integration.extractor.write_now("记住旧邮箱") == 0
         integration.extractor.session.add({"role": "assistant", "content": "旧邮箱的中间说明"})
         return "完成"
-    monkeypatch.setattr(agent, "_init_mcp", lambda: False)
+    monkeypatch.setattr(agent, "init_mcp", lambda: False)
     monkeypatch.setattr(agent._runner, "run", execute)
     try:
         if queued:
@@ -189,7 +196,7 @@ def test_persisted_chat_change_recovers_after_interruption(wiki, tmp_path, monke
     assert wiki.provenance.capture(session.messages, session.session_id, allow_renew=True) == []
     monkeypatch.setattr(wiki, "save_page", save)
     monkeypatch.setattr(wiki.provenance, "write", write)
-    agent._runner.react_loop.stop_memory_extractions(service.workspace)
+    agent.stop_memory_extractions(service.workspace)
     with TestClient(create_app(service.workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)):
         assert wiki.provenance.read()["session_changes"] == {}
         if action == "delete":
@@ -443,7 +450,7 @@ def test_plan_selector_can_reach_page_after_first_20(wiki, monkeypatch):
         assert "- 页面24：第 24 页" in messages[0]["content"]
         return '{"selected":[{"name":"页面24","reason":"相关","relevance":1.0}]}'
 
-    monkeypatch.setattr("qrclaw.memory.wiki.selection.wiki_selector.chat", chat)
+    _patch_selector_llm(monkeypatch, chat)
     assert [p.name for p in wiki.select_relevant_pages("无匹配关键词", [])] == ["页面24"]
 
 
@@ -451,10 +458,7 @@ def test_direct_search_finds_paraphrase_and_exact_body(wiki, monkeypatch):
     wiki.save_page("部署方式", "服务通过容器上线", description="项目的部署记录")
     wiki.save_page("故障代码", "背景" * 100 + "ERR-741" + "后续" * 100)
     monkeypatch.setattr("qrclaw.tools.wiki_tools._get_wiki_memory", lambda: wiki)
-    monkeypatch.setattr(
-        "qrclaw.memory.wiki.selection.wiki_selector.chat",
-        lambda _messages: '{"selected":[{"name":"部署方式","reason":"相关","relevance":1.0}]}',
-    )
+    _patch_selector_llm(monkeypatch, lambda _messages: '{"selected":[{"name":"部署方式","reason":"相关","relevance":1.0}]}')
 
     paraphrase = json.loads(search_wiki("这个服务怎么发布上线？"))
     assert [item["name"] for item in paraphrase["items"]] == ["部署方式"]
@@ -469,10 +473,7 @@ def test_direct_search_finds_paraphrase_and_exact_body(wiki, monkeypatch):
 def test_direct_search_rejects_topic_without_answer_evidence(wiki, monkeypatch):
     wiki.save_page("Memory 系统设计", "记录 Wiki 如何存储记忆", description="记忆存储的架构")
     monkeypatch.setattr("qrclaw.tools.wiki_tools._get_wiki_memory", lambda: wiki)
-    monkeypatch.setattr(
-        "qrclaw.memory.wiki.selection.wiki_selector.chat",
-        lambda _messages: '{"selected":[{"name":"Memory 系统设计","reason":"话题相关","relevance":0.4}]}',
-    )
+    _patch_selector_llm(monkeypatch, lambda _messages: '{"selected":[{"name":"Memory 系统设计","reason":"话题相关","relevance":0.4}]}')
 
     assert json.loads(search_wiki("我订的酒店叫什么名字？"))["items"] == []
 
@@ -481,10 +482,7 @@ def test_direct_search_keeps_both_explicit_comparison_pages(wiki, monkeypatch):
     wiki.save_page("Osteomeles", "分布在太平洋岛屿")
     wiki.save_page("Medinilla", "分布在亚洲和太平洋岛屿")
     monkeypatch.setattr("qrclaw.tools.wiki_tools._get_wiki_memory", lambda: wiki)
-    monkeypatch.setattr(
-        "qrclaw.memory.wiki.selection.wiki_selector.chat",
-        lambda _messages: '{"selected":[{"name":"Medinilla","reason":"比较对象","relevance":0.9}]}',
-    )
+    _patch_selector_llm(monkeypatch, lambda _messages: '{"selected":[{"name":"Medinilla","reason":"比较对象","relevance":0.9}]}')
 
     items = json.loads(search_wiki("Osteomeles 和 Medinilla 哪个分布更广？"))["items"]
     assert {item["name"] for item in items} == {"Osteomeles", "Medinilla"}
@@ -538,8 +536,8 @@ def test_message_edit_rebuilds_from_replacement_without_three_turn_gate(wiki, tm
     assert "端口9000" in evidence and "8765" not in evidence
     detail = WikiService(wiki.memory_dir).get_page(page.name)
     assert detail["sources"][0]["body"] == "端口9000"
-    from qrclaw.agent import _runner
-    _runner.react_loop.stop_memory_extractions(service.workspace, session.session_id)
+    from qrclaw.agent import stop_memory_extractions
+    stop_memory_extractions(service.workspace, session.session_id)
 
 
 def test_mixed_batch_after_manual_edit_uses_only_new_evidence(wiki, monkeypatch):
@@ -705,7 +703,7 @@ def test_active_memory_uses_current_session_after_restart_or_second_request(wiki
 
 
 def test_rule_check_is_local_and_semantic_check_reports_only_candidate_pages(wiki, monkeypatch):
-    from qrclaw.server.wiki_service import SemanticReport
+    from qrclaw.memory.wiki.lint import SemanticReport
     wiki.save_page("关联页", "配置约束")
     wiki.save_page("主页面", "[[关联页#章节|别名]] 内容")
     llm = MagicMock()

@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import signal
@@ -43,19 +43,14 @@ def terminate_process_tree(proc: subprocess.Popen, grace_seconds: float = 0.15) 
         except OSError:
             pgid = None
 
+    sent = False
     if pgid is not None:
-        try:
+        with suppress(OSError):
             os.killpg(pgid, signal.SIGTERM)
-        except OSError:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-    else:
-        try:
+            sent = True
+    if not sent:
+        with suppress(OSError):
             proc.terminate()
-        except OSError:
-            pass
 
     try:
         proc.wait(timeout=grace_seconds)
@@ -64,18 +59,12 @@ def terminate_process_tree(proc: subprocess.Popen, grace_seconds: float = 0.15) 
         pass
 
     if pgid is not None:
-        try:
+        with suppress(OSError):
             os.killpg(pgid, signal.SIGKILL)
-        except OSError:
-            pass
-    try:
+    with suppress(OSError):
         proc.kill()
-    except OSError:
-        pass
-    try:
+    with suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=0.15)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 class CancelToken:
@@ -86,10 +75,6 @@ class CancelToken:
         self._lock = threading.RLock()
         self._procs: set[subprocess.Popen] = set()
         self._children: set[CancelToken] = set()
-
-    @property
-    def cancelled(self) -> bool:
-        return self._event.is_set()
 
     def is_cancelled(self) -> bool:
         return self._event.is_set()

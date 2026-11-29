@@ -58,6 +58,18 @@ def get_task_pool_lock() -> threading.Lock:
     return _task_pool_lock
 
 
+def current_parent():
+    """当前父会话与工作空间，以及它在任务池里的归属 (会话目录, 父会话 ID)。
+
+    spawn_agent 与 wait_agents 共用，保证两边计算任务池键的方式一致。
+    """
+    from qrclaw.run_context import get_session, get_workspace
+    from qrclaw.workspace import Workspace
+    session = get_session()
+    workspace = get_workspace() or Workspace("default")
+    return session, workspace, str(workspace.sessions_dir.resolve()), session.session_id if session else ""
+
+
 def cancel_tasks_for_session(sessions_dir: Path, parent_id: str, join_timeout: float = 0.5) -> bool:
     """取消指定父会话所有正在运行的后台子任务，并清理残留运行状态。"""
     from qrclaw.subagent_progress import record_sub_agent_end, sub_agent_snapshot
@@ -112,9 +124,10 @@ class SpawnAgentArgs(BaseModel):
 def spawn_agent(agent_id: str, task: str) -> str:
     """在后台线程启动子 agent"""
     check_cancelled()
-    from qrclaw.agent import get_session, get_workspace, run_sub_agent, is_sub_agent
+    from qrclaw.run_context import is_sub_agent
+    from qrclaw.agent import run_sub_agent
     from qrclaw.subagent_progress import prepare_sub_agent, record_sub_agent_end, sub_agent_snapshot
-    from qrclaw.workspace import Workspace, is_valid_agent_id
+    from qrclaw.workspace import is_valid_agent_id
     from qrclaw.sandbox import is_sandbox_enabled
 
     # 子 agent 不允许再派生子 agent
@@ -124,10 +137,8 @@ def spawn_agent(agent_id: str, task: str) -> str:
     if not is_valid_agent_id(agent_id):
         return f"错误：无效的子 Agent ID: {agent_id}"
 
-    parent_session = get_session()
-    parent_id = parent_session.session_id if parent_session else ""
-    parent_workspace = get_workspace() or Workspace("default")
-    pool_key = (str(parent_workspace.sessions_dir.resolve()), parent_id, agent_id)
+    parent_session, parent_workspace, workspace_key, parent_id = current_parent()
+    pool_key = (workspace_key, parent_id, agent_id)
 
     # 同一父会话中的同名子任务不能同时运行。
     with _task_pool_lock:

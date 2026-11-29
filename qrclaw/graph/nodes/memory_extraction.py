@@ -9,14 +9,15 @@ from qrclaw.logger import get_logger
 from qrclaw.memory.wiki import WikiMemory
 from qrclaw.memory.wiki.extraction import ExtractionConfig, ExtractionIndexer, ExtractionRunner
 from qrclaw.memory.wiki.extraction.config import DEFAULT_CONFIG
-from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages, format_messages_for_llm
+from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages, format_messages_for_llm, message_version
+from qrclaw.memory.wiki.provenance import source_text
 
 logger = get_logger("qrclaw.graph.nodes.memory_extraction")
 
 
 def _signature(message: dict) -> str:
-    """识别同一消息的正文版本，编辑后允许重新提取。"""
-    return hashlib.sha256(f"{message['role']}\0{message['content']}".encode()).hexdigest()
+    """识别同一消息的正文版本，编辑后允许重新提取；与来源记录共用同一指纹。"""
+    return message_version(message["role"], message["content"])
 
 
 def _completed_turns(messages: list[dict]) -> int:
@@ -118,11 +119,6 @@ class MemoryExtractionNode:
         delay = self.next_delay()
         return delay is not None and delay <= 0
 
-    def check_and_extract(self, messages: list, token_count: int = None, current_round: int = 0) -> bool:
-        """接收新增内容并判断是否到期；不足阈值的内容也会持久化。"""
-        self.collect(messages)
-        return self.should_extract()
-
     def preserve_before_compression(self, messages: list) -> None:
         """压缩丢弃旧消息前保存未处理原文，后台仍按冷却策略整理。"""
         self.collect(messages, preserve=True)
@@ -132,7 +128,6 @@ class MemoryExtractionNode:
         with self._flush_lock, self.indexer.worker_lock:
             runner = self._get_runner()
             started_at = self.request_started_at if self.request_started_at is not None else time.time()
-            from qrclaw.memory.wiki.provenance import source_text
             if self.session is not None:
                 sources = self.memory.provenance.capture(self.session.messages, self.session.session_id, request_order=self.request_order)
             else:
@@ -190,7 +185,6 @@ class MemoryExtractionNode:
             self.indexer.update(lambda state: setattr(state, "extraction_status", "processing"))
             runner = self._get_runner()
             try:
-                from qrclaw.memory.wiki.provenance import source_text
                 sources = self.memory.provenance.capture(batch, self.session.session_id) if self.session is not None else None
                 batch_id = hashlib.sha256("\0".join(sorted(s["id"] for s in sources)).encode()).hexdigest() if sources is not None else None
                 extraction = runner.analyze_with_llm({

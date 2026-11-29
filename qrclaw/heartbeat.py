@@ -7,7 +7,6 @@
 import re
 import threading
 from datetime import datetime
-from pathlib import Path
 from typing import Callable, Optional
 from qrclaw.logger import get_logger
 
@@ -83,47 +82,44 @@ class Heartbeat:
                 logger.error(f"Heartbeat 回调执行失败: {e}", exc_info=True)
 
 
-# 全局心跳实例
-_heartbeat: Optional[Heartbeat] = None
-
-
-def get_heartbeat() -> Optional[Heartbeat]:
-    """获取全局心跳实例"""
-    return _heartbeat
-
-
 def start_heartbeat(
     interval: int = DEFAULT_INTERVAL,
     on_trigger: Callable = None
 ) -> Heartbeat:
     """
-    启动全局心跳。
-    
+    创建并启动一个心跳实例（不再保存全局单例，调用方自己持有返回值）。
+
+    命令行模式每个进程只调用一次；Web 服务模式由 ``qrclaw.server.scheduler``
+    给每个工作空间各建一个调度器，不经过这里。
+
     Args:
         interval: 心跳间隔（秒）
         on_trigger: 触发时的回调函数
-        
+
     Returns:
         Heartbeat 实例
     """
-    global _heartbeat
-    
-    if _heartbeat and _heartbeat.running:
-        logger.warning("Heartbeat 已在运行，跳过启动")
-        return _heartbeat
-        
-    _heartbeat = Heartbeat(interval=interval)
-    _heartbeat.start(on_trigger=on_trigger)
-    return _heartbeat
+    heartbeat = Heartbeat(interval=interval)
+    heartbeat.start(on_trigger=on_trigger)
+    return heartbeat
 
 
-def stop_heartbeat():
-    """停止全局心跳"""
-    global _heartbeat
-    
-    if _heartbeat:
-        _heartbeat.stop()
-        _heartbeat = None
+def ensure_heartbeat_file(workspace) -> bool:
+    """HEARTBEAT.md 不存在时写入默认模板；返回是否新建了文件。"""
+    if workspace.heartbeat_file.exists():
+        return False
+    workspace.heartbeat_file.write_text(get_default_heartbeat_content(), encoding="utf-8")
+    return True
+
+
+def task_lines(tasks: str) -> list[str]:
+    """从任务正文里取出每个列表条目的文字（去掉列表符号），用于在界面上列出执行了哪些任务。"""
+    items = []
+    for line in tasks.splitlines():
+        match = re.match(r"\s*(?:[-*+]|\d+[.)])\s+(\S.*)$", line)
+        if match:
+            items.append(match.group(1).strip())
+    return items
 
 
 def heartbeat_tasks(content: str) -> str:
@@ -133,26 +129,34 @@ def heartbeat_tasks(content: str) -> str:
     return body.strip() if has_task else ""
 
 
-def execute_heartbeat_tasks(workspace) -> str:
+def run_heartbeat(workspace, run_fn: Optional[Callable] = None) -> dict:
     """
-    执行心跳任务（后台子 agent）。
+    执行一次心跳任务并返回结构化记录，供 Web 服务落盘展示。
 
-    Args:
-        workspace: 当前工作空间
     Returns:
-        str: 执行结果摘要；没有任务时返回空字符串
+        dict: ``status`` 为 ``done`` / ``skipped`` / ``failed``；``tasks`` 是执行的任务条目；
+        ``result`` 是子 Agent 的汇报（跳过时为空，失败时是 ``执行失败: 原因``）；``reason`` 是跳过原因。
     """
-    from qrclaw.agent import run_sub_agent
+    record = {"started_at": datetime.now().isoformat(timespec="seconds"), "ended_at": None,
+              "status": "skipped", "tasks": [], "result": "", "reason": ""}
+
+    def finish(**changes) -> dict:
+        record.update(changes, ended_at=datetime.now().isoformat(timespec="seconds"))
+        return record
 
     heartbeat_file = workspace.heartbeat_file
     if not heartbeat_file.exists():
         logger.warning("HEARTBEAT.md 不存在，跳过心跳任务")
-        return ""
+        return finish(reason="HEARTBEAT.md 不存在")
 
     tasks = heartbeat_tasks(heartbeat_file.read_text(encoding="utf-8"))
     if not tasks:
         logger.info("HEARTBEAT.md 中没有任务，跳过心跳")
-        return ""
+        return finish(reason="HEARTBEAT.md 里没有任务条目")
+    record["tasks"] = task_lines(tasks)
+
+    if run_fn is None:
+        from qrclaw.agent import run_sub_agent as run_fn
 
     task = f"""请执行以下心跳任务。静默执行，完成后简要汇报结果。
 
@@ -167,12 +171,26 @@ def execute_heartbeat_tasks(workspace) -> str:
 
     try:
         # 创建心跳专用子 agent
-        result, _ = run_sub_agent(task, workspace, "heartbeat", sandbox_policy_agent_id=workspace.sandbox_policy_agent_id)
+        result, _ = run_fn(task, workspace, "heartbeat", sandbox_policy_agent_id=workspace.sandbox_policy_agent_id)
         logger.info(f"心跳任务执行完成: {result[:100]}...")
-        return result
+        return finish(status="done", result=result)
     except Exception as e:
         logger.error(f"心跳任务执行失败: {e}", exc_info=True)
-        return f"执行失败: {e}"
+        return finish(status="failed", result=f"执行失败: {e}", reason=str(e))
+
+
+def execute_heartbeat_tasks(workspace, run_fn: Optional[Callable] = None) -> str:
+    """
+    执行心跳任务（后台子 agent），命令行模式使用。
+
+    Args:
+        workspace: 当前工作空间
+        run_fn: 运行子 agent 的函数，签名同 ``qrclaw.agent.run_sub_agent``；
+            不传时延迟导入它，基础设施层不在导入期依赖 agent 入口。
+    Returns:
+        str: 执行结果摘要；没有任务时返回空字符串
+    """
+    return run_heartbeat(workspace, run_fn)["result"]
 
 
 def get_default_heartbeat_content() -> str:

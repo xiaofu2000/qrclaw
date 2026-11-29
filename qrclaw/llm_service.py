@@ -1,13 +1,14 @@
 """
 LLM service boundary.
 
-New orchestration code should depend on this service instead of importing the
-global provider directly. Existing modules can migrate gradually.
+Orchestration and memory code call the configured provider through this service
+instead of importing the global provider directly.
 """
 from __future__ import annotations
 
 from typing import Any, Callable, TypeVar
 
+from qrclaw import trace
 from qrclaw.providers.base import LLMProvider, LLMResponse
 
 T = TypeVar("T")
@@ -27,7 +28,10 @@ class LLMService:
         temperature: float | None = None,
         on_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
-        """调用当前 Provider；需要逐块正文时传入 on_delta。"""
+        """调用当前 Provider；需要逐块正文时传入 on_delta。
+
+        绑定了会话的任务运行中，每次调用都记入运行轨迹（见 qrclaw/trace.py），记录失败不影响调用。
+        """
         kwargs = dict(
             messages=messages,
             tools=tools,
@@ -36,7 +40,15 @@ class LLMService:
         )
         if on_delta is not None:
             kwargs["on_delta"] = on_delta
-        return self.provider.chat(**kwargs)
+        pending = trace.begin(messages, tools, model=self.model_name, json_mode=json_mode,
+                              temperature=temperature, stream=on_delta is not None)
+        try:
+            response = self.provider.chat(**kwargs)
+        except BaseException as exc:
+            trace.finish(pending, error=exc)
+            raise
+        trace.finish_response(pending, response)
+        return response
 
     def structured(
         self,
@@ -65,7 +77,7 @@ class LLMService:
             messages=messages,
             temperature=kwargs.get("temperature"),
         )
-        return _to_openai_like_response(response, model_name=self.model_name)
+        return _MockOpenAIResponse(response.content or "", self.model_name)
 
     @property
     def model_name(self) -> str:
@@ -99,10 +111,6 @@ class _MockOpenAIResponse:
         self.choices = [_MockChoice(content)]
         self.model = model
         self.usage = _MockUsage()
-
-
-def _to_openai_like_response(response: LLMResponse, model_name: str):
-    return _MockOpenAIResponse(response.content or "", model_name)
 
 
 def get_llm_service() -> LLMService:

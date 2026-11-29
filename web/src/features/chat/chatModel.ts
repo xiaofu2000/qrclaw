@@ -2,7 +2,7 @@
  * 聊天工作区的纯数据规则：不含 React 状态，ViewModel、属性栏和测试共用。
  * 会话详情可能是增量读取的结果，合并规则也放在这里，保证所有读取入口一致。
  */
-import type { AgentActivity, ChatTimelineItem, Conversation, Message, SessionDetail, SessionEvent, SessionSummary, SubAgentCard } from '../../lib/types'
+import type { AgentActivity, Attachment, ChatTimelineItem, Conversation, Message, SessionDetail, SessionEvent, SessionSummary, SubAgentCard } from '../../lib/types'
 import type { SessionCursor } from '../../lib/api'
 
 const READ_REPLIES_KEY = 'qrclaw.readReplies'
@@ -100,6 +100,24 @@ export function summarizeToolArguments(raw?: string): string {
   return text.length > 120 ? `${text.slice(0, 120)}…` : text
 }
 
+/** 整理消息里的附件引用：丢掉没有 ID 的项，缺省字段补默认值；没有可用附件时返回 undefined。 */
+export function normalizeAttachments(value: unknown): Attachment[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items = value.flatMap((item): Attachment[] => {
+    if (!item || typeof item !== 'object') return []
+    const record = item as Record<string, unknown>
+    if (typeof record.id !== 'string' || !record.id) return []
+    return [{
+      id: record.id,
+      name: typeof record.name === 'string' && record.name.trim() ? record.name : '未命名文件',
+      mime: typeof record.mime === 'string' ? record.mime : '',
+      size: typeof record.size === 'number' && Number.isFinite(record.size) && record.size >= 0 ? record.size : 0,
+      kind: record.kind === 'image' ? 'image' : 'text',
+    }]
+  })
+  return items.length ? items : undefined
+}
+
 /** 整理消息：去掉只含工具调用的空回复，按调用 ID 附上工具名、参数摘要和完成事件里的结果。 */
 export function normalizeMessages(sessionId: string, messages: SessionDetail['messages'], events: SessionEvent[] = []): Message[] {
   const calls = new Map<string, { name: string; summary: string }>()
@@ -113,6 +131,7 @@ export function normalizeMessages(sessionId: string, messages: SessionDetail['me
     if (message.role === 'assistant' && message.tool_calls?.length && !message.content) return []
     const call = message.tool_call_id ? calls.get(message.tool_call_id) : undefined
     const done = message.tool_call_id ? finished.get(message.tool_call_id) : undefined
+    const attachments = message.role === 'user' ? normalizeAttachments(message.attachments) : undefined
     return [{
       id: `${sessionId}-${index}`,
       uuid: message.uuid,
@@ -124,6 +143,7 @@ export function normalizeMessages(sessionId: string, messages: SessionDetail['me
       toolSummary: call?.summary || undefined,
       toolState: done ? (done.meta?.state === 'failed' ? 'failed' : 'completed') : undefined,
       toolPages: done?.meta?.pages?.length ? done.meta.pages : undefined,
+      ...(attachments ? { attachments } : {}),
     }]
   })
 }

@@ -30,6 +30,8 @@ export function App() {
   const [workspaceId, setWorkspaceId] = useState('default')
   const [workspaceRevision, setWorkspaceRevision] = useState(0)
   const chat = useChatWorkspace(api, workspaceRevision)
+  /** 聊天气泡里的附件缩略图按需读取；保持函数稳定，避免每次渲染重新取图。 */
+  const loadAttachment = useMemo(() => (sessionId: string, fileId: string) => api.fetchAttachment(sessionId, fileId), [api])
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(() => window.location.hash.startsWith('#/memory'))
@@ -135,7 +137,7 @@ export function App() {
   return (
     <div className="app-shell" data-view={settingsOpen ? 'settings' : memoryOpen ? 'memory' : inboxOpen ? 'inbox' : 'chat'}>
       {(sidebarOpen || drawerInspector) && <button className="panel-backdrop" aria-label="关闭面板" onClick={() => { setSidebarOpen(false); setInspectorOpen(false) }} />}
-        <Sidebar conversations={chat.conversations} activeId={chat.activeId} runningIds={chat.runningIds} unreadIds={chat.unreadIds} mutatingIds={chat.mutatingIds}
+        <Sidebar api={api} conversations={chat.conversations} activeId={chat.activeId} runningIds={chat.runningIds} unreadIds={chat.unreadIds} mutatingIds={chat.mutatingIds}
           open={sidebarOpen} creating={chat.creating || chat.loading && !chat.activeId} activity={narrow ? null : chat.activity}
           inboxOpen={inboxOpen} settingsOpen={settingsOpen} workspaceId={workspaceId} inboxCount={inboxCount}
           onOpenInbox={openInbox} onOpenSettings={openSettings}
@@ -168,11 +170,12 @@ export function App() {
             onOpenMemory={openMemory} assistantAvatar={<AgentAvatar size={36} />} compressions={chat.stats.compressions.length}
             latestUserMessageId={chat.messages.filter(message => message.role === 'user').at(-1)?.uuid}
             onEditLatestMessage={(id, content) => void chat.editLatestMessage(id, content)}
-            onDeleteLatestMessage={id => void chat.deleteLatestMessage(id)} />
+            onDeleteLatestMessage={id => void chat.deleteLatestMessage(id)} loadAttachment={loadAttachment} />
           <div className="composer-area">
             {chat.error && <div className="chat-error" role="alert"><span>{chat.error}</span><button onClick={() => void chat.refresh()}>刷新会话</button></div>}
             <Composer value={chat.draft} onChange={chat.setDraft} onSend={chat.send} onStop={chat.stop} stopping={chat.cancelling}
               planEnabled={chat.planEnabled} onTogglePlan={chat.togglePlan} contextUsage={chat.contextUsage} compressionNotice={chat.compressionNotice}
+              attachments={chat.attachments} onAddFiles={chat.addAttachments} onRemoveAttachment={chat.removeAttachment}
               disabled={chat.running || chat.loading || chat.creating || chat.mutating || !chat.session} loading={chat.loading || !chat.session} running={chat.running} />
             {empty && <div className="starter-actions" aria-label="任务灵感">
               <button onClick={() => choosePrompt('帮我分析这个项目的代码结构：')}><Code2 size={17} /><span>分析代码</span><ArrowUpRight size={15} /></button>
@@ -182,7 +185,7 @@ export function App() {
           </div>
           </main>
         </div>
-        {chatView && (wide || inspectorOpen) && <InspectorPanel session={chat.session} status={chat.status} queued={chat.queued}
+        {chatView && (wide || inspectorOpen) && <InspectorPanel api={api} session={chat.session} status={chat.status} queued={chat.queued}
           activity={chat.activity} planEnabled={chat.planEnabled} contextUsage={chat.contextUsage} cards={chat.cards} stats={chat.stats}
           selectedCard={chat.selectedCard} childSession={chat.childSession} childMessages={chat.childMessages}
           childStreaming={chat.childStreaming} onSelectSubAgent={id => chat.selectSubAgent(id)} onMainAgent={() => chat.selectSubAgent(null)}

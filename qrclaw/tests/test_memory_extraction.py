@@ -21,6 +21,12 @@ from qrclaw.tools.wiki_tools import write_wiki_page
 from qrclaw.workspace import Workspace
 
 
+def collect_and_check(node, messages):
+    """收下新增正文，再判断是否到期提取。"""
+    node.collect(messages)
+    return node.should_extract()
+
+
 @pytest.fixture(autouse=True)
 def provide_fake_source_references(monkeypatch):
     """旧假模型迁移到来源协议；未知或显式来源保持原样供独立测试检查。"""
@@ -56,9 +62,9 @@ def test_threshold_counts_only_unprocessed_body(temp_dir):
     """触发阈值采用实际待提取正文，忽略外部传入的历史 token 总数。"""
     node = MemoryExtractionNode(WikiMemory(temp_dir), _config(minimum_message_tokens_to_init=10))
     messages = [{"role": "user", "content": "字" * 27, "uuid": "u1"}]
-    assert not node.check_and_extract(messages, 100000)
+    assert not collect_and_check(node, messages)
     messages[0]["content"] += "字" * 3
-    assert node.check_and_extract(messages, 0)
+    assert collect_and_check(node, messages)
 
 
 def test_pending_messages_are_merged_without_duplicates(temp_dir):
@@ -67,12 +73,12 @@ def test_pending_messages_are_merged_without_duplicates(temp_dir):
         {"role": "user", "content": "第一条偏好", "uuid": "u1"},
         {"role": "assistant", "content": "已记录", "uuid": "a1"},
     ]
-    assert node.check_and_extract(messages, 10)
+    assert collect_and_check(node, messages)
     assert node.get_pending_count() == 1
 
     messages.append({"role": "user", "content": "第二条偏好", "uuid": "u2"})
-    assert node.check_and_extract(messages, 15)
-    node.check_and_extract(messages, 100)
+    assert collect_and_check(node, messages)
+    collect_and_check(node, messages)
     pending = node.indexer.get_state().pending_messages
     assert [m["uuid"] for m in pending] == ["u1", "a1", "u2"]
     assert node.get_pending_count() == 1
@@ -85,7 +91,7 @@ def test_flush_persists_page_and_index(temp_dir):
     node = MemoryExtractionNode(wiki, _config(), analyzer)
     messages = [{"role": "user", "content": "请记住我喜欢简洁回复", "uuid": "u1"}]
 
-    assert node.check_and_extract(messages, 10)
+    assert collect_and_check(node, messages)
     assert node.flush_pending() == 1
     assert node.get_pending_count() == 0
     assert "请记住" in analyzer.analyze.call_args.args[1]
@@ -147,7 +153,7 @@ def test_existing_page_is_merged_even_when_llm_says_create(temp_dir, queued):
     node = MemoryExtractionNode(wiki, _config(), analyzer)
 
     if queued:
-        assert node.check_and_extract([{"role": "user", "content": "端口改回9000", "uuid": "u1"}], 10)
+        assert collect_and_check(node, [{"role": "user", "content": "端口改回9000", "uuid": "u1"}])
         assert node.flush_pending() == 1
         assert node.get_pending_count() == 0
     else:
@@ -183,12 +189,12 @@ def test_failed_merge_preserves_page_and_queued_update(temp_dir, empty):
     else:
         analyzer.consolidate.side_effect = RuntimeError("合并模型暂不可用")
     node = MemoryExtractionNode(wiki, _config(), analyzer)
-    assert node.check_and_extract([{"role": "user", "content": "更新偏好", "uuid": "u1"}], 10)
+    assert collect_and_check(node, [{"role": "user", "content": "更新偏好", "uuid": "u1"}])
 
     assert node.flush_pending() == 0
     assert node.get_pending_count() == 1
     assert all((temp_dir / name).read_bytes() == value for name, value in original_files.items())
-    with patch("qrclaw.agent.get_extractor", return_value=node):
+    with patch("qrclaw.run_context.get_extractor", return_value=node):
         assert "错误" in write_wiki_page("更新偏好")
     assert wiki.get_page("用户偏好").content == "旧偏好"
     analyzer.consolidate.side_effect = None
@@ -258,7 +264,7 @@ def test_failed_analysis_stays_queued_for_retry(temp_dir):
     analyzer = MagicMock()
     analyzer.analyze.side_effect = RuntimeError("temporary failure")
     node = MemoryExtractionNode(WikiMemory(temp_dir), _config(), analyzer)
-    assert node.check_and_extract([{"role": "user", "content": "偏好", "uuid": "u1"}], 10)
+    assert collect_and_check(node, [{"role": "user", "content": "偏好", "uuid": "u1"}])
 
     assert node.flush_pending() == 0
     assert node.get_pending_count() == 1
@@ -274,7 +280,7 @@ def test_manual_write_reports_real_result(temp_dir):
     analyzer.analyze.return_value = _result()
     node = MemoryExtractionNode(WikiMemory(temp_dir), _config(), analyzer)
 
-    with patch("qrclaw.agent.get_extractor", return_value=node):
+    with patch("qrclaw.run_context.get_extractor", return_value=node):
         message = write_wiki_page("用户喜欢简洁回复")
 
     assert "已写入 1 个 Wiki 页面" in message

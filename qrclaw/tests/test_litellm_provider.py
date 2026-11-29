@@ -16,7 +16,7 @@ from types import SimpleNamespace
 # 设置环境变量以避免 provider 加载错误
 os.environ.setdefault("LLM_PROVIDER", "litellm")
 
-from qrclaw.providers.base import LLMProvider, LLMResponse, ToolCall
+from qrclaw.providers.base import LLMProvider
 from qrclaw.providers.litellm_provider import LiteLLMProvider
 
 
@@ -234,7 +234,7 @@ class TestJsonMode:
         with patch("qrclaw.providers.litellm_provider.completion") as mock_completion:
             mock_completion.return_value = mock_response
 
-            result = mock_provider.chat(
+            mock_provider.chat(
                 [{"role": "user", "content": "Return JSON"}],
                 json_mode=True
             )
@@ -347,7 +347,7 @@ class TestExceptionHandling:
             mock_completion.side_effect = [mock_error, mock_response]
 
             with patch("time.sleep"):
-                result = mock_provider.chat([{"role": "user", "content": "Hi"}])
+                mock_provider.chat([{"role": "user", "content": "Hi"}])
 
             assert mock_completion.call_count == 2
 
@@ -382,7 +382,7 @@ class TestExceptionHandling:
             mock_completion.side_effect = ValueError("Unexpected error")
 
             # 由于代码 bug，会抛出 UnboundLocalError 而非 RuntimeError
-            with pytest.raises((RuntimeError, UnboundLocalError)) as exc_info:
+            with pytest.raises((RuntimeError, UnboundLocalError)):
                 mock_provider.chat([{"role": "user", "content": "Hi"}])
 
             # 只尝试一次，不重试

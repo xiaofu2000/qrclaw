@@ -3,6 +3,11 @@
 import hashlib
 
 
+def message_version(role: str, content: str) -> str:
+    """一条正文的版本指纹：角色和内容都不变，指纹就不变。来源记录和做梦拼会话记录都按它去重。"""
+    return hashlib.sha256(f"{role}\0{content}".encode()).hexdigest()
+
+
 def filter_memory_messages(messages: list) -> list[dict]:
     """只接收用户及助手正文，排除工具、系统、执行报告和重复的压缩摘要。"""
     result = []
@@ -24,7 +29,7 @@ def filter_memory_messages(messages: list) -> list[dict]:
             continue
         message_id = msg.get("uuid") if isinstance(msg, dict) else getattr(msg, "uuid", None)
         # 旧会话可能没有 UUID，正文指纹可在重启和压缩后保持稳定。
-        message_id = message_id or hashlib.sha256(f"{role}\0{content}".encode()).hexdigest()
+        message_id = message_id or message_version(role, content)
         result.append({"uuid": message_id, "role": role, "content": content})
     return result
 

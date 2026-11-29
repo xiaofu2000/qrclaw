@@ -145,3 +145,24 @@ test('写入断线后只查询结果，不自动重试', async () => {
   await view.repair(); view = await hook.flush(); assert.match(view.error, /连接断开/)
   view.refresh(); await hook.flush(); assert.equal(api.writes.length, 1); hook.close()
 })
+
+test('版本与恢复展开时才读取，恢复已删除页面后选中它', async () => {
+  const api = client(), calls = []
+  Object.assign(api, {
+    async restoreWikiVersion(name, revision, current) { calls.push(['restore', name, revision, current]); return (api.pages[name] = { ...page(name), revision: 9 }) },
+    async listWikiStoreVersions() { calls.push(['store']); return { items: [{ id: 'sv_1', page_count: 2 }] } },
+    async listRemovedWikiPages() { return { items: [{ name: 'C', revision: 4 }] } },
+    async restoreWikiStoreVersion(id) { calls.push(['store-restore', id]); return { restored: ['A'], removed: ['B'], backup: {}, requeued: [] } },
+  })
+  const hook = workspace(api)
+  let view = await hook.flush()
+  assert.deepEqual(calls, [], '未展开时不读整库版本')
+  view.toggleVersions(); view = await hook.flush()
+  assert.equal(view.storeVersions[0].id, 'sv_1'); assert.equal(view.removed[0].name, 'C')
+  await view.restoreRemoved(view.removed[0]); view = await hook.flush()
+  assert.deepEqual(calls.find(call => call[0] === 'restore'), ['restore', 'C', 4, null])
+  assert.equal(view.selected, 'C'); assert.equal(view.detail.revision, 9); assert.match(view.notice, /已恢复“C”/)
+  await view.restoreStoreVersion('sv_1'); view = await hook.flush()
+  assert.match(view.notice, /恢复 1 个页面，移除 1 个/)
+  hook.close()
+})

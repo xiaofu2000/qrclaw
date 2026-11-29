@@ -7,7 +7,6 @@ from qrclaw.logger import get_logger
 from qrclaw.memory.compression.compressor import summarize
 from qrclaw.memory.context.prompt.builder import build_react_messages, build_router_messages
 from qrclaw.memory.context.plan.controller import PlanController
-from qrclaw.memory.context.session.store import SessionStore
 from qrclaw.memory.context.session.session import Session
 from qrclaw.memory.context.session.events import SessionEvent
 from qrclaw.memory.token_utils import count_messages_tokens
@@ -42,16 +41,13 @@ class ContextManager:
     """轻门面：只负责串联 session / plan / prompt cache。"""
 
     def __init__(self, session: Session, workspace: Workspace, is_sub_agent: bool = False):
-        self.sessions = SessionStore(session)
+        self.session = session
         self.workspace = workspace
         self.is_sub_agent = is_sub_agent
         self._lock = threading.Lock()
         self._plan = PlanController()
         self._prompt_cache = SystemPromptCache()
         self._wiki_context = ""
-
-    def add(self, message: dict):
-        self.sessions.add(message)
 
     def set_plan(self, goal: str, steps: list, project_path: str = ""):
         with self._lock:
@@ -106,22 +102,28 @@ class ContextManager:
         self._prompt_cache.set(prompt)
         tools = get_schemas(AgentType.SUB if self.is_sub_agent else AgentType.MAIN)
         overhead = count_messages_tokens([{"role": "system", "content": prompt}], tools=tools) - count_messages_tokens([])
-        self.sessions.session.set_context_overhead(overhead)
+        self.session.set_context_overhead(overhead)
         return prompt
 
     def build_messages(self, role: str, **kwargs) -> list[dict]:
         if role == "react":
-            return build_react_messages(self._get_system_prompt(), self.sessions.messages)
+            return build_react_messages(self._get_system_prompt(), self.session.messages,
+                                        expand_attachments=self._expand_attachments)
         if role == "router":
-            return build_router_messages(self.sessions.messages, kwargs["route_instruction"])
+            return build_router_messages(self.session.messages, kwargs["route_instruction"])
         if role == "replanner":
             return self._plan.build_replanner_messages(**kwargs)
         raise ValueError(f"未知 role: {role}")
 
+    def _expand_attachments(self, text: str, refs: list[dict]) -> list[dict]:
+        """读取本会话的附件文件，转成发给模型的 content parts。"""
+        from qrclaw.attachments import model_content
+        return model_content(self.workspace, self.session.session_id, text, refs)
+
     def compress_if_needed(self):
         """超过上下文阈值时压缩历史，并保存可续接的进度事件。"""
         self._get_system_prompt()
-        session = self.sessions.session
+        session = self.session
         before = session.context_tokens
         if before <= COMPRESS_THRESHOLD:
             return

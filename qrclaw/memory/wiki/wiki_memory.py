@@ -26,8 +26,10 @@ from filelock import FileLock
 
 from qrclaw.home import qrclaw_home
 from qrclaw.logger import get_logger
-from qrclaw.memory.wiki.index import IndexManager, atomic_write
-from qrclaw.memory.wiki.page import WikiPage, wiki_links
+from qrclaw.memory.wiki.history import WikiHistory
+from qrclaw.memory.fileio import atomic_write, file_signature
+from qrclaw.memory.wiki.index import IndexManager
+from qrclaw.memory.wiki.page import WikiPage, page_path, wiki_links
 from qrclaw.memory.wiki.search_ranker import WeightedField, rank_documents
 
 logger = get_logger("qrclaw.memory.wiki.wiki_memory")
@@ -40,14 +42,6 @@ _SELECTOR_PREFILTER_LIMIT = 30
 _instances: dict[Path, "WikiMemory"] = {}
 # 多个会话可能同时第一次访问同一目录；不加锁会各建一个实例，实例上的锁就互相看不见。
 _instances_lock = threading.RLock()
-
-
-def _path_sig(path: Path) -> tuple[int, int, int] | None:
-    try:
-        st = path.stat()
-    except FileNotFoundError:
-        return None
-    return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
 class WikiMemory:
@@ -90,21 +84,16 @@ class WikiMemory:
         logger.debug(f"WikiMemory 初始化: {self.memory_dir}")
         from qrclaw.memory.wiki.provenance import WikiProvenance
         self.provenance = WikiProvenance(self)
+        self.history = WikiHistory(self)
+        from qrclaw.memory.wiki.store_versions import WikiStoreVersions
+        self.store_versions = WikiStoreVersions(self)
         self._repair_worker = None
-        self._dream_worker = None
-        self._history = None
-        self._store_versions = None
         self._index_cache: tuple[tuple, str] | None = None
 
     # ── 核心 CRUD ─────────────────────────────────────────────────────────────
 
     def _page_path(self, name: str) -> Path:
-        if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name.encode("utf-8")) > 252 or any(c in name for c in "/\\\r\n\0"):
-            raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
-        path = self.pages_dir / f"{name}.md"
-        if not path.resolve().is_relative_to(self.pages_dir.resolve()):
-            raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
-        return path
+        return page_path(self.pages_dir, name)
 
     def save_page(
         self,
@@ -122,8 +111,14 @@ class WikiMemory:
         allow_invalid_sources: bool = False,
         explicit: bool = False,
         started_at: float | None = None,
+        actor: str = "system",
+        detail: str = "",
+        operation: str | None = None,
     ) -> WikiPage:
-        """保存页面；模型整理结果须基于未被其他任务修改的旧页面。"""
+        """保存页面；模型整理结果须基于未被其他任务修改的旧页面。
+
+        每次保存都会在版本历史里记一条，actor 记录是谁改的（见 history.ACTORS），detail 是补充说明。
+        """
         with self._lock:
             state = self.provenance.read()
             if name in state["deleted_pages"]:
@@ -149,6 +144,15 @@ class WikiMemory:
                     raise RuntimeError(f"页面「{name}」在整理期间发生变化，请重新读取后更新")
             revision = max(current.revision if current else 0, state["page_revisions"].get(name, 0)) + 1
             saved = self._save_page(name, content, description, tags, related, source_ids=source_ids, status=status, batch_id=batch_id, revision=revision)
+            if operation is None:
+                same_text = current is not None and all(getattr(current, field) == getattr(saved, field)
+                                                        for field in ("content", "description", "tags", "related"))
+                operation = "create" if current is None else "status" if same_text else "update"
+            try:
+                self.history.record(saved, operation=operation, actor=actor, detail=detail, state=state, previous=current)
+            except Exception:
+                # 页面已经保存成功；历史记录失败不能让调用方误以为写入失败而重试。
+                logger.exception("记录页面「%s」的版本历史失败", name)
             if name in state["deleted_pages"]:
                 state["deleted_pages"].pop(name)
                 self.provenance.write(state)
@@ -167,7 +171,7 @@ class WikiMemory:
         新建或更新 Wiki 页面（upsert 语义）
 
         - 页面不存在 → 新建，created_at = now
-        - 页面已存在 → 先将旧页面存入单页历史版本，再更新内容，保留 created_at，updated_at = now
+        - 页面已存在 → 更新内容，保留 created_at，updated_at = now
 
         同时更新 index.json → 重建 index.md → 追加 log.md
         """
@@ -177,7 +181,6 @@ class WikiMemory:
         now = datetime.now()
 
         if existing:
-            self.history.save_snapshot(existing)
             page = WikiPage(
                 name=name,
                 content=content,
@@ -242,14 +245,13 @@ class WikiMemory:
         if not filepath.exists():
             return None
         try:
-            text = filepath.read_text(encoding="utf-8")
-            return WikiPage.from_markdown(text, fallback_name=name)
+            return WikiPage.from_file(filepath, fallback_name=name)
         except Exception as e:
             logger.error(f"读取页面失败: {name}, {e}")
             return None
 
-    def delete_page(self, name: str) -> bool:
-        """删除页面及其索引条目，并在删除前保存单页历史版本"""
+    def delete_page(self, name: str, *, actor: str = "user", detail: str = "") -> bool:
+        """删除页面及其索引条目；版本历史保留，之后仍可恢复。"""
         with self._lock:
             filepath = self._page_path(name)
             if not filepath.exists():
@@ -258,8 +260,6 @@ class WikiMemory:
 
             self.index.all_entries()
             page = self.get_page(name)
-            if page:
-                self.history.save_snapshot(page)
             state = self.provenance.read()
             # 删除后的版本下限继续保留，重建同名页面也不能复用旧版本。
             if page:
@@ -273,6 +273,11 @@ class WikiMemory:
                     source.pop("body", None)
                     source.pop("diff", None)
             self.provenance.write(state)
+            if page:
+                try:
+                    self.history.record_delete(page, actor=actor, detail=detail, state=state)
+                except Exception:
+                    logger.exception("记录页面「%s」的删除历史失败", name)
             filepath.unlink()
             self.index.remove(name)
             self.index.append_log("delete", name)
@@ -401,9 +406,9 @@ class WikiMemory:
 
     def _index_signature(self) -> tuple:
         return (
-            _path_sig(self.pages_dir),
-            _path_sig(self.memory_dir / "index.json"),
-            _path_sig(self.provenance.path),
+            file_signature(self.pages_dir),
+            file_signature(self.memory_dir / "index.json"),
+            file_signature(self.provenance.path),
         )
 
     def load_index(self) -> str:
@@ -421,11 +426,12 @@ class WikiMemory:
         self._index_cache = (self._index_signature(), text)
         return text
 
-    def retrievable(self, page: WikiPage) -> bool:
-        """来源撤销或整理失败期间不向 Agent 暴露旧正文和旧摘要。"""
-        with self._lock:
-            state = self.provenance.read_readonly()
+    def retrievable(self, page: WikiPage, state: dict | None = None) -> bool:
+        """来源撤销或整理失败期间不向 Agent 暴露旧正文和旧摘要；批量校验时可传入已读取的来源快照。"""
+        if state is not None:
             return self._retrievable_with_state(page, state)
+        with self._lock:
+            return self._retrievable_with_state(page, self.provenance.read_readonly())
 
     def backlinks(self, name: str) -> list[str]:
         """计算反向引用，章节和别名沿用统一解析规则。"""
@@ -433,20 +439,12 @@ class WikiMemory:
                 if name in p.related + wiki_links(p.content) and p.name != name]
 
     @property
-    def history(self):
-        """单页不可变历史版本管理器。"""
-        if self._history is None:
-            from qrclaw.memory.wiki.history import WikiPageHistory
-            self._history = WikiPageHistory(self)
-        return self._history
-
-    @property
-    def store_versions(self):
-        """整库归档与版本回退管理器。"""
-        if self._store_versions is None:
-            from qrclaw.memory.wiki.store_versions import WikiStoreVersions
-            self._store_versions = WikiStoreVersions(self)
-        return self._store_versions
+    def dreams(self):
+        """按工作空间复用记忆整理（做梦）管理器。"""
+        if getattr(self, "_dreams", None) is None:
+            from qrclaw.memory.wiki.dream import WikiDreams
+            self._dreams = WikiDreams(self)
+        return self._dreams
 
     @property
     def repair_worker(self):
@@ -455,14 +453,6 @@ class WikiMemory:
             from qrclaw.memory.wiki.repair import WikiRepairWorker
             self._repair_worker = WikiRepairWorker(self)
         return self._repair_worker
-
-    @property
-    def dream_worker(self):
-        """按工作空间复用单个记忆做梦（整理）工作器。"""
-        if self._dream_worker is None:
-            from qrclaw.memory.wiki.dream import WikiDreamWorker
-            self._dream_worker = WikiDreamWorker(self)
-        return self._dream_worker
 
     def invalidate_cache(self) -> None:
         """记忆变化后使本地索引缓存及下一轮系统提示缓存同时失效。"""

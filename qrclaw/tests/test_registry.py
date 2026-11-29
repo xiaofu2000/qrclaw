@@ -19,6 +19,15 @@ from qrclaw.tools.registry import (
 )
 
 
+@pytest.fixture(autouse=True)
+def restore_registry():
+    """这些测试会清空全局工具表；结束后恢复，避免影响之后运行的其他测试。"""
+    saved = dict(_tools)
+    yield
+    _tools.clear()
+    _tools.update(saved)
+
+
 # 测试用的参数模型
 class TestArgs(BaseModel):
     text: str = Field(description="测试文本")
@@ -207,3 +216,42 @@ class TestExecution:
         
         # 应该捕获异常并返回错误信息
         assert "错误" in result or "校验失败" in result
+
+def test_lint_wiki_tool_matches_web_lint(tmp_path, monkeypatch):
+    """lint_wiki 工具与 Web 的 Wiki 检查接口都走记忆层 lint_report：两边输出一致，且报告覆盖断链、元数据、来源和语义冲突。"""
+    from unittest.mock import MagicMock
+    from qrclaw.memory.wiki import WikiMemory
+    from qrclaw.server.wiki_service import WikiService
+    from qrclaw.tools import wiki_tools
+
+    wiki = WikiMemory.for_workspace(tmp_path / "memory")
+    monkeypatch.setattr(wiki.repair_worker, "resume", lambda: None)
+    try:
+        wiki.save_page("关联页", "配置约束")
+        wiki.save_page("主页面", "[[关联页#章节|别名]] 内容 [[不存在的页面]]")
+        (wiki.pages_dir / "坏页面.md").write_text("---\nstatus: 无效\n---\n正文", encoding="utf-8")
+        monkeypatch.setattr(wiki_tools, "_get_wiki_memory", lambda: wiki)
+        llm = MagicMock()
+        llm.structured.side_effect = lambda **kw: kw["response_model"](
+            issues=[{"page_name": "主页面", "detail": "疑似冲突"}, {"page_name": "编造页面", "detail": "无依据"}])
+        monkeypatch.setattr("qrclaw.llm_service.get_llm_service", lambda: llm)
+        for semantic in (False, True):
+            expected = WikiService(wiki.memory_dir).lint(semantic)
+            assert json.loads(wiki_tools.lint_wiki(semantic)) == expected
+            assert json.loads(execute("lint_wiki", json.dumps({"semantic": semantic}))) == expected
+        assert {i["issue_type"] for i in expected["issues"]} >= {"broken_link", "metadata", "source", "contradiction"}
+        assert llm.structured.call_count == 3
+    finally:
+        wiki.repair_worker.close()
+
+
+def test_agent_whitelists_only_name_registered_tools():
+    """白名单里的名字都必须是真实注册的工具，写错名字会让对应 Agent 悄悄拿不到工具。"""
+    import qrclaw.tools  # noqa: F401  触发全部内置工具注册
+    from qrclaw.tools.registry import _AGENT_TOOL_WHITELIST, AgentType
+
+    for agent_type, names in _AGENT_TOOL_WHITELIST.items():
+        missing = [name for name in names or [] if name not in _tools]
+        assert not missing, f"{agent_type} 白名单含未注册的工具: {missing}"
+    sub_tools = {schema["function"]["name"] for schema in get_schemas(AgentType.SUB)}
+    assert {"patch", "web_extract"} <= sub_tools

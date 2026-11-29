@@ -296,6 +296,34 @@ test('reload restores server running tasks and polling retrieves completion', as
   hook.close()
 })
 
+test('后端开始执行后不再显示排队，不用等第一条消息保存', async () => {
+  const api = client(), task = deferred()
+  let backend = 'idle', reads = 0
+  api.chatStream = (_id, _content, _delta, onReady) => { backend = 'queued'; onReady(); return task.promise }
+  api.streamEvents = () => new Promise(() => {})
+  api.listSessions = async () => Object.values(api.sessions).map(item => ({ ...item, run_status: item.id === 'A' ? backend : 'idle' }))
+  const hook = workspace(api)
+  let view = await hook.flush()
+  api.getSession = async id => { reads++; return api.sessions[id] }
+  const sending = view.send('慢一点的任务')
+  view = await hook.poll()
+  assert.equal(view.queued, true, '后端还在排队时照常显示排队')
+  backend = 'running'
+  view = await hook.poll()
+  assert.equal(view.queued, false, '后端开始执行后改为处理中')
+  assert.equal(view.running, true)
+  assert.equal(view.session.run_status, 'running')
+  assert.equal(reads, 0, '只看列表里的状态，不额外读取会话详情')
+  backend = 'idle'
+  api.sessions.A = { ...api.sessions.A, run_status: 'idle', messages: [{ role: 'user', content: '慢一点的任务' }, { role: 'assistant', content: '好了' }] }
+  task.resolve()
+  await sending
+  view = await hook.flush()
+  assert.equal(view.running, false)
+  assert.equal(view.session.run_status, 'idle')
+  hook.close()
+})
+
 test('bootstrap cannot overwrite completion with an older session response', async () => {
   const api = client(), old = deferred()
   let listings = 0

@@ -17,10 +17,13 @@ import {
 } from 'lucide-react'
 import type { createApiClient } from '../../lib/api'
 import { useSettingsWorkspace } from './useSettingsWorkspace'
+import { useScheduleStatus, type ScheduleModel } from './useScheduleStatus'
+import { ScheduleSection } from './ScheduleSection'
 import './settings.css'
 
 const MCP_STATUS_LABEL: Record<string, string> = {
   connected: '已连接',
+  connecting: '正在连接',
   not_connected: '待首次运行连接',
   failed: '连接失败',
   disabled: '未启用',
@@ -36,14 +39,16 @@ export type SettingsViewProps = {
 /** 系统设置入口组件：包含工作空间隔离、模型与运行参数热更新、MCP 服务状态与已安装技能四个区块。 */
 export function SettingsView({ api, visible = true, onWorkspaceSynced, onWorkspaceSwitched }: SettingsViewProps) {
   const model = useSettingsWorkspace(api, visible, { onWorkspaceSynced, onWorkspaceSwitched })
+  // 切换工作空间或保存配置后重新读取定时任务状态。
+  const schedule = useScheduleStatus(api, visible, model.activeWorkspace, model.config)
   return (
     <div hidden={!visible} className="settings-workspace" role="main" aria-label="系统设置与工作空间管理">
-      <SettingsPanel model={model} />
+      <SettingsPanel model={model} schedule={schedule} />
     </div>
   )
 }
 
-export function SettingsPanel({ model }: { model: ReturnType<typeof useSettingsWorkspace> }) {
+export function SettingsPanel({ model, schedule }: { model: ReturnType<typeof useSettingsWorkspace>; schedule?: ScheduleModel }) {
   const [confirmDeleteWs, setConfirmDeleteWs] = useState('')
   const envOverrides = model.config?.env_overrides_active ?? []
 
@@ -52,7 +57,7 @@ export function SettingsPanel({ model }: { model: ReturnType<typeof useSettingsW
       <header className="settings-header">
         <div>
           <h1>系统设置与工作空间</h1>
-          <p>管理项目隔离工作空间、模型与运行参数热更新、MCP 工具连接与已安装技能</p>
+          <p>管理项目隔离工作空间、模型与运行参数热更新、定时任务、MCP 工具连接与已安装技能</p>
         </div>
         <div className="settings-actions">
           <button type="button" onClick={model.refresh} disabled={model.loading}>
@@ -353,6 +358,12 @@ export function SettingsPanel({ model }: { model: ReturnType<typeof useSettingsW
           </form>
         </section>
 
+        {/* 定时任务：心跳与定时整理记忆 */}
+        {schedule && (
+          <ScheduleSection form={model.form} dirty={model.dirty} saving={model.savingConfig}
+            updateForm={model.updateForm} saveConfig={model.saveConfig} schedule={schedule} />
+        )}
+
         {/* 3. MCP 服务与工具状态区 */}
         <section className="settings-card" id="settings-mcp" aria-labelledby="heading-mcp">
           <div className="settings-card-header">
@@ -410,9 +421,11 @@ export function SettingsPanel({ model }: { model: ReturnType<typeof useSettingsW
                       </div>
                     ) : (
                       <p className="muted">
-                        {srv.status === 'not_connected'
-                          ? '服务尚未建立常驻连接，可点击右上角「重新连接 MCP」立即连接并发现工具。'
-                          : '暂无可用工具。'}
+                        {srv.status === 'connecting'
+                          ? '服务启动后正在后台连接，连好后刷新页面即可看到工具。'
+                          : srv.status === 'not_connected'
+                            ? '服务尚未建立常驻连接，可点击右上角「重新连接 MCP」立即连接并发现工具。'
+                            : '暂无可用工具。'}
                       </p>
                     )}
                   </div>

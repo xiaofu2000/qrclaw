@@ -1,6 +1,5 @@
 """主 Agent 的按需 Wiki 搜索、分页读取、主动记忆和质量检查工具。"""
 import json
-import re
 import threading
 
 from pydantic import BaseModel, Field
@@ -20,7 +19,7 @@ def reset_wiki_reads() -> None:
 
 def _get_wiki_memory():
     """工具只访问当前工作空间，不能由模型指定目录。"""
-    from qrclaw.agent import get_workspace
+    from qrclaw.run_context import get_workspace
     from qrclaw.workspace import Workspace
     from qrclaw.memory.wiki import WikiMemory
     return WikiMemory.for_workspace((get_workspace() or Workspace("default")).memory_dir)
@@ -94,7 +93,7 @@ class LintWikiArgs(BaseModel):
 def write_wiki_page(content: str) -> str:
     """主动记忆立即执行，并同步维护索引和来源。"""
     try:
-        from qrclaw.agent import get_extractor
+        from qrclaw.run_context import get_extractor
         extractor = get_extractor()
         if extractor is None:
             return "错误：记忆节点未初始化，无法写入记忆。"
@@ -149,16 +148,16 @@ def search_wiki(query: str, limit: int = 5) -> str:
 
 @register(description="检查 Wiki 断链、孤立页、索引和来源状态；仅用户明确要求时启用语义检查，报告疑似问题而不自动删除。", args_model=LintWikiArgs, agents=[AgentType.MAIN])
 def lint_wiki(semantic: bool = False) -> str:
-    """复用 Web 的检查业务，默认无需额外模型调用。"""
-    from qrclaw.server.wiki_service import WikiService
-    return json.dumps(WikiService(_get_wiki_memory().memory_dir).lint(semantic), ensure_ascii=False)
+    """规则检查直接使用记忆层，默认无需额外模型调用。"""
+    from qrclaw.memory.wiki.lint import lint_report
+    return json.dumps(lint_report(_get_wiki_memory(), semantic), ensure_ascii=False)
 
 
 @register(description="主动删除 Wiki 页面，并取消其后台整理；已执行的旧任务不能恢复此页。", args_model=DeleteWikiPageArgs, agents=[AgentType.MAIN])
 def delete_wiki_page(name: str) -> str:
     """删除正文和索引，保留最小撤销标记。"""
     try:
-        return f"已删除 Wiki 页面「{name}」。" if _get_wiki_memory().delete_page(name) else f"页面「{name}」不存在。"
+        return f"已删除 Wiki 页面「{name}」。" if _get_wiki_memory().delete_page(name, actor="agent", detail="Agent 调用删除工具") else f"页面「{name}」不存在。"
     except Exception as exc:
         logger.error("删除记忆失败：%s", exc)
         return f"错误：删除记忆失败 — {exc}"

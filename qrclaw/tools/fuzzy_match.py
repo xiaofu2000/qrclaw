@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Fuzzy Matching Module for File Operations
 
@@ -6,20 +5,21 @@ Implements a multi-strategy matching chain to robustly find and replace text,
 accommodating variations in whitespace, indentation, and escaping common
 in LLM-generated code.
 
-The 8-strategy chain (inspired by OpenCode), tried in order:
+The 9-strategy chain (inspired by OpenCode), tried in order:
 1. Exact match - Direct string comparison
 2. Line-trimmed - Strip leading/trailing whitespace per line
 3. Whitespace normalized - Collapse multiple spaces/tabs to single space
 4. Indentation flexible - Ignore indentation differences entirely
 5. Escape normalized - Convert \\n literals to actual newlines
 6. Trimmed boundary - Trim first/last line whitespace only
-7. Block anchor - Match first+last lines, use similarity for middle
-8. Context-aware - 50% line similarity threshold
+7. Unicode normalized - Smart quotes / dashes / ellipsis to ASCII
+8. Block anchor - Match first+last lines, use similarity for middle
+9. Context-aware - 50% line similarity threshold
 
 Multi-occurrence matching is handled via the replace_all flag.
 
 Usage:
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from qrclaw.tools.fuzzy_match import fuzzy_find_and_replace
     
     new_content, match_count, strategy, error = fuzzy_find_and_replace(
         content="def foo():\\n    pass",
@@ -124,6 +124,11 @@ def _apply_replacements(content: str, matches: List[Tuple[int, int]], new_string
     return result
 
 
+def count_occurrences(text: str, pattern: str) -> int:
+    """Count (possibly overlapping) exact occurrences of *pattern* in *text*."""
+    return len(_strategy_exact(text, pattern))
+
+
 # =============================================================================
 # Matching Strategies
 # =============================================================================
@@ -224,9 +229,7 @@ def _strategy_trimmed_boundary(content: str, pattern: str) -> List[Tuple[int, in
     Useful when the pattern boundaries have whitespace differences.
     """
     pattern_lines = pattern.split('\n')
-    if not pattern_lines:
-        return []
-    
+
     # Trim only first and last lines
     pattern_lines[0] = pattern_lines[0].strip()
     if len(pattern_lines) > 1:
@@ -404,10 +407,7 @@ def _strategy_context_aware(content: str, pattern: str) -> List[Tuple[int, int]]
     """
     pattern_lines = pattern.split('\n')
     content_lines = content.split('\n')
-    
-    if not pattern_lines:
-        return []
-    
+
     matches = []
     pattern_line_count = len(pattern_lines)
     

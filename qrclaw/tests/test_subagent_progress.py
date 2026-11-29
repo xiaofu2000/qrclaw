@@ -7,7 +7,9 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from qrclaw.agent import run_sub_agent, set_session, set_workspace
+from qrclaw.run_context import set_session, set_workspace
+
+from qrclaw.agent import run_sub_agent
 from qrclaw.memory.context.session import Session, SessionEvent
 from qrclaw.server.app import create_app
 from qrclaw.subagent_progress import (

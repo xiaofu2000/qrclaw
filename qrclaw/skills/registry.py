@@ -175,6 +175,13 @@ class SkillRegistry:
         self._loaded_dir = skills_dir
         logger.info(f"加载了 {len(self.skills)} 个技能")
 
+    def refresh_if_loaded(self, skills_dir: Path) -> None:
+        """注册表正指向该目录时重新扫描，识别新放入的技能文件；指向别的目录或未加载时不动。"""
+        if self._loaded and self._loaded_dir == skills_dir:
+            self.skills.clear()
+            self._loaded = False
+            self.load_from_dir(skills_dir)
+
     def get_skills_list(self) -> List[str]:
         """获取技能列表（轻量级描述）"""
         return [skill.get_lightweight_info() for skill in self.skills.values()]
@@ -186,11 +193,3 @@ class SkillRegistry:
     def has_skill(self, name: str) -> bool:
         """检查技能是否存在"""
         return name in self.skills
-
-    def get_all_skills(self) -> Dict[str, Skill]:
-        """获取所有技能"""
-        return self.skills
-
-    def is_loaded(self) -> bool:
-        """检查是否已加载"""
-        return self._loaded

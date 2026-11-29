@@ -1,9 +1,9 @@
 import os
-import re
+import shutil
 import subprocess
 import threading
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from qrclaw.tools.registry import register
 from qrclaw.logger import get_logger
 
@@ -107,7 +107,7 @@ def _has_binary_extension(filepath: str) -> bool:
 
 
 # ============================================================================
-# 读取追踪器：循环检测 + 去重 + 内存清理
+# 读取追踪器：循环检测 + 去重 + 陈旧检测
 # ============================================================================
 _read_tracker_lock = threading.Lock()
 _read_tracker: dict = {}
@@ -119,9 +119,16 @@ def _resolve_task(task_id: str | None) -> str | None:
     一个会话读过的文件在另一个会话里只返回「未变更」而看不到内容。"""
     if task_id != "default":
         return task_id
-    from qrclaw.agent import get_session
+    from qrclaw.run_context import get_session
     session = get_session()
     return f"session:{session.session_id}" if session is not None else task_id
+
+
+def _history_version() -> int | None:
+    """当前会话的历史版本；压缩或删改消息后会变，此前读到的内容已不在模型上下文里。"""
+    from qrclaw.run_context import get_session
+    session = get_session()
+    return getattr(session, "history_version", None) if session is not None else None
 
 
 def _get_task_tracker(task_id: str = "default") -> dict:
@@ -134,7 +141,6 @@ def _get_task_tracker(task_id: str = "default") -> dict:
             _read_tracker[task_id] = {
                 "last_key": None,
                 "consecutive": 0,
-                "read_history": set(),
                 "dedup": {},
                 "read_timestamps": {},
             }
@@ -151,20 +157,6 @@ def clear_read_tracker(task_id: str = None) -> None:
             _read_tracker.clear()
 
 
-def reset_file_dedup(task_id: str = None) -> None:
-    """清除去重缓存。上下文压缩后调用，让 model 能重新获取文件完整内容。"""
-    task_id = _resolve_task(task_id)
-    with _read_tracker_lock:
-        if task_id:
-            task_data = _read_tracker.get(task_id)
-            if task_data and "dedup" in task_data:
-                task_data["dedup"].clear()
-        else:
-            for task_data in _read_tracker.values():
-                if "dedup" in task_data:
-                    task_data["dedup"].clear()
-
-
 def notify_other_tool_call(task_id: str = "default") -> None:
     """重置连续读取/搜索计数器。由工具调度器在执行非读取工具后调用。"""
     task_id = _resolve_task(task_id)
@@ -175,21 +167,15 @@ def notify_other_tool_call(task_id: str = "default") -> None:
             task_data["consecutive"] = 0
 
 
-def get_read_files_summary(task_id: str = "default") -> list:
-    """返回当前 session 中已读文件列表，供上下文压缩器使用。"""
-    task_id = _resolve_task(task_id)
+def _count_consecutive(task_data: dict, key: tuple) -> int:
+    """记录本次读取/搜索，返回同一操作连续执行的次数（用于循环检测）。"""
     with _read_tracker_lock:
-        task_data = _read_tracker.get(task_id, {})
-        read_history = task_data.get("read_history", set())
-        seen_paths: dict = {}
-        for (path, offset, limit) in read_history:
-            if path not in seen_paths:
-                seen_paths[path] = []
-            seen_paths[path].append(f"lines {offset}-{offset + limit - 1}")
-        return [
-            {"path": p, "regions": regions}
-            for p, regions in sorted(seen_paths.items())
-        ]
+        if task_data["last_key"] == key:
+            task_data["consecutive"] += 1
+        else:
+            task_data["last_key"] = key
+            task_data["consecutive"] = 1
+        return task_data["consecutive"]
 
 
 # ============================================================================
@@ -244,7 +230,7 @@ def _resolve_path(path: str) -> Path:
     """
     解析文件路径。沙箱模式下将 /workspace/... 映射到主机 workspace 目录。
     """
-    from qrclaw.agent import get_workspace
+    from qrclaw.run_context import get_workspace
     from qrclaw.sandbox import is_sandbox_enabled
     ws = get_workspace()
     if ws and is_sandbox_enabled(ws.sandbox_policy_agent_id):
@@ -270,17 +256,10 @@ def _resolve_path(path: str) -> Path:
 class ReadFileArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    # 模型可能传 'path' 或 'file'：schema 公开 'file'，populate_by_name 让 'path' 同样可用
     path: str = Field(alias="file", description="文件路径。沙箱内用 /workspace/文件名，或相对路径")
     offset: int = Field(default=_DEFAULT_OFFSET, description="起始行号（1-indexed）")
     limit: int = Field(default=_DEFAULT_LIMIT, description="最大读取行数（默认500，最大2000）")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_path(cls, values: dict) -> dict:
-        # 兼容模型可能传 'path' 或 'file'，统一转为 'file'（alias）
-        if "path" in values and "file" not in values:
-            values["file"] = values.pop("path")
-        return values
 
 
 class WriteFileArgs(BaseModel):
@@ -354,7 +333,7 @@ class _QrclawFileOps:
     """
     patch_parser.apply_v4a_operations 需要一个 file_ops 适配器。
     提供 write_file / read_file_raw / delete_file / move_file 四个方法，
-    返回值带 .error / .content 属性，与 Hermes ShellFileOperations 接口一致。
+    返回值带 .error / .content 属性。
     """
 
     class _Result:
@@ -438,27 +417,21 @@ def read_file(path: str, offset: int = _DEFAULT_OFFSET, limit: int = _DEFAULT_LI
         dedup_key = (resolved_str, offset, limit)
         task_data = _get_task_tracker(task_id)
 
+        history_version = _history_version()
         with _read_tracker_lock:
-            cached_mtime = task_data.get("dedup", {}).get(dedup_key)
+            cached = task_data.get("dedup", {}).get(dedup_key)
 
+        # 文件未改、且模型上下文里仍有上次读到的内容时才返回「未变更」。
         dedup_hit = False
-        if cached_mtime is not None:
+        if cached is not None and cached[1] == history_version:
             try:
-                if os.path.getmtime(resolved_str) == cached_mtime:
+                if os.path.getmtime(resolved_str) == cached[0]:
                     dedup_hit = True
             except OSError:
                 pass
 
         # 更新循环计数
-        read_key = ("read", path, offset, limit)
-        with _read_tracker_lock:
-            task_data["read_history"].add((path, offset, limit))
-            if task_data["last_key"] == read_key:
-                task_data["consecutive"] += 1
-            else:
-                task_data["last_key"] = read_key
-                task_data["consecutive"] = 1
-            count = task_data["consecutive"]
+        count = _count_consecutive(task_data, ("read", path, offset, limit))
 
         # 去重命中（循环检测仍生效）
         if dedup_hit:
@@ -509,7 +482,7 @@ def read_file(path: str, offset: int = _DEFAULT_OFFSET, limit: int = _DEFAULT_LI
         with _read_tracker_lock:
             try:
                 mtime_now = os.path.getmtime(resolved_str)
-                task_data.setdefault("dedup", {})[dedup_key] = mtime_now
+                task_data.setdefault("dedup", {})[dedup_key] = (mtime_now, history_version)
                 task_data.setdefault("read_timestamps", {})[resolved_str] = mtime_now
             except OSError:
                 pass
@@ -742,15 +715,7 @@ def grep_code(pattern: str, path: str = ".", include: str = "", limit: int = 30,
     logger.debug(f"grep_code: pattern={pattern}, path={path}, include={include}")
 
     # 连续搜索循环检测
-    search_key = ("search", pattern, path, include, limit, offset)
-    task_data = _get_task_tracker(task_id)
-    with _read_tracker_lock:
-        if task_data["last_key"] == search_key:
-            task_data["consecutive"] += 1
-        else:
-            task_data["last_key"] = search_key
-            task_data["consecutive"] = 1
-        count = task_data["consecutive"]
+    count = _count_consecutive(_get_task_tracker(task_id), ("search", pattern, path, include, limit, offset))
 
     if count >= 4:
         return (
@@ -763,17 +728,16 @@ def grep_code(pattern: str, path: str = ".", include: str = "", limit: int = 30,
         if not p.exists():
             return f"错误：路径不存在 {path}"
 
-        rg_path = _find_executable("rg")
+        rg_path = shutil.which("rg")
         if rg_path:
             cmd = [rg_path, "--line-number", f"--max-count={limit}", "--no-heading"]
-            if include:
-                cmd += ["--glob", include]
-            cmd += [pattern, str(p)]
+            include_flag = "--glob"
         else:
             cmd = ["grep", "-rn", f"--max-count={limit}"]
-            if include:
-                cmd += ["--include", include]
-            cmd += [pattern, str(p)]
+            include_flag = "--include"
+        if include:
+            cmd += [include_flag, include]
+        cmd += [pattern, str(p)]
 
         proc = subprocess.run(
             cmd,
@@ -810,8 +774,3 @@ def grep_code(pattern: str, path: str = ".", include: str = "", limit: int = 30,
     except Exception as e:
         logger.error(f"grep_code 失败: {e}", exc_info=True)
         return f"错误：搜索失败 {e}"
-
-
-def _find_executable(name: str) -> str | None:
-    import shutil
-    return shutil.which(name)

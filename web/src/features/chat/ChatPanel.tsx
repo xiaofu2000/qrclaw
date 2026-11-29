@@ -5,6 +5,8 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ChatTimelineItem, Message, SubAgentCard } from '../../lib/types'
 import { ExecutionReport } from './ExecutionReport'
+import { MessageAttachments } from './MessageAttachments'
+import type { AttachmentLoader } from './attachmentPreview'
 
 type ChatPanelProps = {
   sessionId: string
@@ -26,6 +28,8 @@ type ChatPanelProps = {
   latestUserMessageId?: string
   onEditLatestMessage: (messageId: string, content: string) => void
   onDeleteLatestMessage: (messageId: string) => void
+  /** 读取附件内容（带工作空间请求头），用于显示图片缩略图和查看文本附件。 */
+  loadAttachment?: AttachmentLoader
 }
 
 type Segment = { kind: 'tools'; id: string; tools: Message[] } | { kind: 'reply'; message: Message }
@@ -63,7 +67,7 @@ function toolCounts(tools: Message[]) {
 
 /** 聊天视图：你的消息在右侧气泡，QRClaw 在左侧带头像的卡片；并提供最后一条用户消息的编辑入口。 */
 export function ChatPanel({ sessionId, title, messageCount = 0, compressions = 0, assistantAvatar, timeline, onSelectSubAgent, onOpenMemory, streaming, running, queued, loading, mutating,
-  visible, unreadReplyId, onReplyRead, latestUserMessageId, onEditLatestMessage, onDeleteLatestMessage }: ChatPanelProps) {
+  visible, unreadReplyId, onReplyRead, latestUserMessageId, onEditLatestMessage, onDeleteLatestMessage, loadAttachment }: ChatPanelProps) {
   const historyRef = useRef<HTMLDivElement>(null)
   const readMarkerRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
@@ -192,9 +196,10 @@ export function ChatPanel({ sessionId, title, messageCount = 0, compressions = 0
             return <div key={turn.id}>
               {user && showTalk && <article className="chat-message user">
                 <div className="message-body">
+                  {user.attachments?.length ? <MessageAttachments sessionId={sessionId} attachments={user.attachments} load={loadAttachment} /> : null}
                   {editingId === user.uuid && user.uuid ? <div className="message-edit">
                     <textarea aria-label="编辑最后一条用户消息" value={editContent} onChange={event => setEditContent(event.target.value)} rows={Math.max(3, Math.min(10, editContent.split('\n').length + 1))} />
-                    <p>保存后将重新执行 Agent；此前执行的外部操作不会撤销。</p>
+                    <p>保存后将重新执行 Agent；此前执行的外部操作不会撤销。{user.attachments?.length ? '附件会保留。' : ''}</p>
                     <div className="message-actions">
                       <button type="button" disabled={!editContent.trim() || running || loading || mutating} onClick={() => {
                         onEditLatestMessage(user.uuid!, editContent)

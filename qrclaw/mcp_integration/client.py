@@ -40,6 +40,28 @@ from pydantic import PrivateAttr
 logger = logging.getLogger(__name__)
 
 
+def server_status(
+    label: str,
+    transport: str,
+    status: str,
+    *,
+    error: str | None = None,
+    description: str = "",
+    tools: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """单个 MCP 服务的状态条目（连接结果与 /api 状态快照共用的字段）。"""
+    tools = tools or []
+    return {
+        "label": label,
+        "transport": transport,
+        "status": status,
+        "error": error,
+        "description": description,
+        "tool_count": len(tools),
+        "tools": tools,
+    }
+
+
 @dataclass
 class _MCPTool:
     """Internal representation of a discovered MCP tool."""
@@ -102,13 +124,11 @@ class MCPManager:
     """Manages connections to multiple MCP servers and provides unified tool access.
 
     Attributes:
-        _servers_config: Raw server configuration list.
         _connections: Active connections keyed by server label.
         _tools: Discovered tools keyed by server-qualified name.
     """
 
     def __init__(self) -> None:
-        self._servers_config: list[dict[str, Any]] = []
         self._connections: dict[str, _MCPConnection] = {}
         self._tools: dict[str, _MCPTool] = {}
         self._proxy_tools: dict[str, _MCPProxyTool] = {}
@@ -142,7 +162,6 @@ class MCPManager:
 
         The catalog stays local; only search/call entry points reach the LLM.
         """
-        self._servers_config = servers_config
         self._server_statuses = []
 
         for idx, cfg in enumerate(servers_config):
@@ -151,15 +170,7 @@ class MCPManager:
             raw_desc = str(cfg.get("description") or "").strip()
 
             if cfg.get("enabled") is False:
-                self._server_statuses.append({
-                    "label": label,
-                    "transport": transport,
-                    "status": "disabled",
-                    "error": None,
-                    "description": raw_desc,
-                    "tool_count": 0,
-                    "tools": [],
-                })
+                self._server_statuses.append(server_status(label, transport, "disabled", description=raw_desc))
                 continue
 
             try:
@@ -171,15 +182,9 @@ class MCPManager:
                     conn = await self._connect_sse(label, cfg)
                 else:
                     logger.warning("未知 MCP 传输方式 '%s'，跳过服务 %s", transport, label)
-                    self._server_statuses.append({
-                        "label": label,
-                        "transport": transport,
-                        "status": "failed",
-                        "error": f"未知 MCP 传输方式: {transport}",
-                        "description": raw_desc,
-                        "tool_count": 0,
-                        "tools": [],
-                    })
+                    self._server_statuses.append(server_status(
+                        label, transport, "failed", error=f"未知 MCP 传输方式: {transport}", description=raw_desc,
+                    ))
                     continue
 
                 self._connections[label] = conn
@@ -228,33 +233,21 @@ class MCPManager:
                         len(catalog) - len(conn.tools),
                     )
 
-                self._server_statuses.append({
-                    "label": label,
-                    "transport": transport,
-                    "status": "disabled" if (include_set is not None and not include_set) else "connected",
-                    "error": None,
-                    "description": " ".join(conn.instructions.split())[:300],
-                    "tool_count": len(conn.tools),
-                    "tools": [
-                        {
-                            "name": t.name,
-                            "description": " ".join(t.description.split())[:200],
-                        }
+                self._server_statuses.append(server_status(
+                    label, transport,
+                    "disabled" if (include_set is not None and not include_set) else "connected",
+                    description=" ".join(conn.instructions.split())[:300],
+                    tools=[
+                        {"name": t.name, "description": " ".join(t.description.split())[:200]}
                         for t in conn.tools
                     ],
-                })
+                ))
 
             except Exception as exc:
                 logger.exception("连接 MCP 服务 '%s' 失败", label)
-                self._server_statuses.append({
-                    "label": label,
-                    "transport": transport,
-                    "status": "failed",
-                    "error": str(exc) or type(exc).__name__,
-                    "description": raw_desc,
-                    "tool_count": 0,
-                    "tools": [],
-                })
+                self._server_statuses.append(server_status(
+                    label, transport, "failed", error=str(exc) or type(exc).__name__, description=raw_desc,
+                ))
 
         if self._tools:
             self._search_transform = BM25SearchTransform(max_results=5)
@@ -288,37 +281,25 @@ class MCPManager:
             env=cfg.get("env"),
         )
 
-        exit_stack = AsyncExitStack()
-        read_stream, write_stream = await exit_stack.enter_async_context(
-            stdio_client(server_params)
-        )
-        session = await exit_stack.enter_async_context(
-            ClientSession(read_stream, write_stream)
-        )
-        initialized = await session.initialize()
-        logger.info("MCP stdio 连接已建立：%s", label)
-        return _MCPConnection(label=label, exit_stack=exit_stack, session=session,
-                              instructions=initialized.instructions or "")
+        return await self._open_session(label, "stdio", stdio_client(server_params))
 
     async def _connect_sse(self, label: str, cfg: dict[str, Any]) -> _MCPConnection:
         """Open an SSE transport connection."""
         url = cfg.get("url", "")
         headers = cfg.get("headers")
+        transport = sse_client(url=url, headers=headers) if headers else sse_client(url=url)
+        return await self._open_session(label, "SSE", transport)
 
+    @staticmethod
+    async def _open_session(label: str, kind: str, transport) -> _MCPConnection:
+        """进入传输上下文并完成 MCP 握手；资源都挂在同一个 exit_stack 上，断开时一起关闭。"""
         exit_stack = AsyncExitStack()
-        if headers:
-            read_stream, write_stream = await exit_stack.enter_async_context(
-                sse_client(url=url, headers=headers)
-            )
-        else:
-            read_stream, write_stream = await exit_stack.enter_async_context(
-                sse_client(url=url)
-            )
+        read_stream, write_stream = await exit_stack.enter_async_context(transport)
         session = await exit_stack.enter_async_context(
             ClientSession(read_stream, write_stream)
         )
         initialized = await session.initialize()
-        logger.info("MCP SSE 连接已建立：%s", label)
+        logger.info("MCP %s 连接已建立：%s", kind, label)
         return _MCPConnection(label=label, exit_stack=exit_stack, session=session,
                               instructions=initialized.instructions or "")
 
@@ -506,11 +487,6 @@ class MCPManager:
     # ------------------------------------------------------------------
     # Utility helpers
     # ------------------------------------------------------------------
-
-    @property
-    def connected_servers(self) -> list[str]:
-        """Labels of currently connected servers."""
-        return list(self._connections.keys())
 
     @property
     def tool_names(self) -> list[str]:

@@ -14,8 +14,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 import qrclaw.config as config_module
 from qrclaw import config_manager
-from qrclaw.agent import get_mcp_status, reconnect_mcp
-from qrclaw.config import Settings, _file_sections, active_env_overrides, load_settings, reload_settings
+from qrclaw.mcp_integration.runtime import get_mcp_status, reconnect_mcp
+from qrclaw.config import active_env_overrides, load_settings, reload_settings
 from qrclaw.logger import get_logger
 from qrclaw.skills.registry import Skill, SkillRegistry
 import qrclaw.workspace as workspace_module
@@ -85,6 +85,8 @@ def _serialize_config() -> dict[str, Any]:
             "min_turns": s.memory.min_turns,
             "idle_seconds": s.memory.idle_seconds,
             "cooldown_seconds": s.memory.cooldown_seconds,
+            "dream_schedule_enabled": s.memory.dream_schedule_enabled,
+            "dream_schedule_time": s.memory.dream_schedule_time,
         },
         "search": {
             "has_tavily_api_key": has_tavily,
@@ -107,6 +109,30 @@ def _serialize_config() -> dict[str, Any]:
             "servers": copy.deepcopy(s.mcp.servers),
         },
     }
+
+
+def _apply_secret(patch: dict[str, Any], target: dict[str, Any], key: str, clear: bool, field: str) -> None:
+    """合并密钥字段：None 保留原值，空串只在要求清除时清空，其余字符串去掉首尾空白后写入。"""
+    if key not in patch:
+        if clear:
+            target[key] = ""
+        return
+    incoming = patch.pop(key)
+    if incoming is None:
+        return
+    if not isinstance(incoming, str):
+        raise ValueError(f"{field} 必须为字符串")
+    if incoming:
+        target[key] = incoming.strip()
+    elif clear:
+        target[key] = ""
+
+
+def _drop_unset(patch: dict[str, Any], target: dict[str, Any], key: str, empty: tuple[Any, ...] = (None,)) -> None:
+    """补丁里该字段为空值时从文件配置中删掉，恢复为默认值。"""
+    if key in patch and patch[key] in empty:
+        patch.pop(key)
+        target.pop(key, None)
 
 
 def _validate_mcp_servers(servers: Any) -> list[dict[str, Any]]:
@@ -259,6 +285,35 @@ def _describe_workspace(hub: WorkspaceHub, agent_id: str) -> dict[str, Any]:
     }
 
 
+_INVALID_ID = "工作空间 ID 不合法，只能包含字母、数字、中划线和下划线"
+
+
+def _clean_agent_id(raw: str, invalid_detail: str = _INVALID_ID) -> str:
+    """去掉首尾空白并校验工作空间 ID，不合法时返回 400。"""
+    agent_id = raw.strip()
+    if not is_valid_agent_id(agent_id):
+        raise HTTPException(status_code=400, detail=invalid_detail)
+    return agent_id
+
+
+def _workspace_exists(hub: WorkspaceHub, agent_id: str) -> bool:
+    """已加载或磁盘上已有目录。"""
+    return hub.get_known_workspace(agent_id) is not None or (workspace_module.AGENTS_ROOT / agent_id).exists()
+
+
+def _call_agent_tool(action, agent_id: str) -> str:
+    """调用工作空间创建/删除工具，工具返回错误文字时转换为 400。"""
+    result = action(agent_id)
+    if result.startswith("错误") or result.startswith("❌"):
+        raise HTTPException(status_code=400, detail=result)
+    return result
+
+
+def _workspace_response(hub: WorkspaceHub, agent_id: str) -> dict[str, Any]:
+    summary = _describe_workspace(hub, agent_id)
+    return {"active_workspace": hub.active_agent_id, "workspace": summary, **summary}
+
+
 def build_system_router(hub: WorkspaceHub) -> APIRouter:
     router = APIRouter(prefix="/v1/system")
 
@@ -268,9 +323,6 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
 
     @router.patch("/config")
     def update_system_config_api(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        if not isinstance(payload, dict):
-            raise HTTPException(status_code=400, detail="请求体必须为 JSON 对象")
-
         clear_api_key = bool(payload.get("clear_api_key", False))
         clear_tavily_key = bool(payload.get("clear_tavily_api_key", False))
 
@@ -298,48 +350,17 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
                 target = merged.setdefault(section, {})
 
                 if section == "llm":
-                    sec_clear = bool(patch_copy.pop("clear_api_key", False)) or clear_api_key
-                    if "api_key" in patch_copy:
-                        incoming_key = patch_copy.pop("api_key")
-                        if incoming_key is None:
-                            pass  # 保留原 api_key
-                        elif isinstance(incoming_key, str) and incoming_key == "":
-                            if sec_clear:
-                                target["api_key"] = ""
-                        elif isinstance(incoming_key, str):
-                            target["api_key"] = incoming_key.strip()
-                        else:
-                            raise ValueError("llm.api_key 必须为字符串")
-                    elif sec_clear:
-                        target["api_key"] = ""
-
+                    clear = bool(patch_copy.pop("clear_api_key", False)) or clear_api_key
+                    _apply_secret(patch_copy, target, "api_key", clear, "llm.api_key")
                 elif section == "search":
-                    sec_clear = bool(patch_copy.pop("clear_tavily_api_key", False)) or clear_tavily_key
-                    if "tavily_api_key" in patch_copy:
-                        incoming_tavily = patch_copy.pop("tavily_api_key")
-                        if incoming_tavily is None:
-                            pass
-                        elif isinstance(incoming_tavily, str) and incoming_tavily == "":
-                            if sec_clear:
-                                target["tavily_api_key"] = ""
-                        elif isinstance(incoming_tavily, str):
-                            target["tavily_api_key"] = incoming_tavily.strip()
-                        else:
-                            raise ValueError("search.tavily_api_key 必须为字符串")
-                    elif sec_clear:
-                        target["tavily_api_key"] = ""
-
+                    clear = bool(patch_copy.pop("clear_tavily_api_key", False)) or clear_tavily_key
+                    _apply_secret(patch_copy, target, "tavily_api_key", clear, "search.tavily_api_key")
                 elif section == "compress":
-                    if "recent_max_tokens" in patch_copy and patch_copy["recent_max_tokens"] in (None, ""):
-                        patch_copy.pop("recent_max_tokens")
-                        target.pop("recent_max_tokens", None)
-
+                    _drop_unset(patch_copy, target, "recent_max_tokens", (None, ""))
                 elif section == "mcp":
                     if "servers" in patch_copy:
                         patch_copy["servers"] = _validate_mcp_servers(patch_copy["servers"])
-                    if "enabled" in patch_copy and patch_copy["enabled"] is None:
-                        patch_copy.pop("enabled")
-                        target.pop("enabled", None)
+                    _drop_unset(patch_copy, target, "enabled")
 
                 for k, v in patch_copy.items():
                     if v is None:
@@ -347,7 +368,7 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
                     target[k] = v
 
             # 先严格校验文件配置合法性（防止无效值被环境变量掩盖而写入磁盘），再校验叠加环境变量后的配置
-            Settings.model_validate(_file_sections(merged))
+            load_settings(file_data=merged, env={})
             load_settings(file_data=merged)
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=_format_validation_error(exc)) from exc
@@ -383,67 +404,38 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
     def create_workspace_api(req: CreateWorkspaceRequest) -> dict[str, Any]:
         from qrclaw.tools import agent_tools
 
-        agent_id = req.agent_id.strip()
-        if not is_valid_agent_id(agent_id):
-            raise HTTPException(status_code=400, detail="工作空间 ID 不合法，只能包含字母、数字、中划线和下划线")
-
-        if agent_id == "default" or hub.get_known_workspace(agent_id) is not None or (workspace_module.AGENTS_ROOT / agent_id).exists():
+        agent_id = _clean_agent_id(req.agent_id)
+        if agent_id == "default" or _workspace_exists(hub, agent_id):
             raise HTTPException(status_code=409, detail=f"工作空间 '{agent_id}' 已存在")
-
-        # 同步动态 AGENTS_ROOT（兼容测试环境 monkeypatch）
-        agent_tools.AGENTS_ROOT = workspace_module.AGENTS_ROOT
-        result = agent_tools.create_agent(agent_id)
-        if result.startswith("错误") or result.startswith("❌"):
-            raise HTTPException(status_code=400, detail=result)
-
+        _call_agent_tool(agent_tools.create_agent, agent_id)
         if req.switch:
             hub.switch(agent_id)
-
-        summary = _describe_workspace(hub, agent_id)
-        return {
-            "active_workspace": hub.active_agent_id,
-            "workspace": summary,
-            **summary,
-        }
+        return _workspace_response(hub, agent_id)
 
     @router.post("/workspaces/switch")
     def switch_workspace_api(req: SwitchWorkspaceRequest) -> dict[str, Any]:
-        agent_id = req.agent_id.strip()
-        if not is_valid_agent_id(agent_id):
-            raise HTTPException(status_code=400, detail="工作空间 ID 不合法，只能包含字母、数字、中划线和下划线")
+        agent_id = _clean_agent_id(req.agent_id)
         if not hub.has_workspace(agent_id):
             raise HTTPException(status_code=404, detail=f"工作空间 '{agent_id}' 不存在")
-
         hub.switch(agent_id)
-        summary = _describe_workspace(hub, agent_id)
-        return {
-            "active_workspace": hub.active_agent_id,
-            "workspace": summary,
-            **summary,
-        }
+        return _workspace_response(hub, agent_id)
 
     @router.delete("/workspaces/{agent_id}")
     def delete_workspace_api(agent_id: str) -> dict[str, Any]:
         from qrclaw.tools import agent_tools
 
-        cleaned = agent_id.strip()
-        if not is_valid_agent_id(cleaned):
-            raise HTTPException(status_code=400, detail="工作空间 ID 不合法")
+        cleaned = _clean_agent_id(agent_id, "工作空间 ID 不合法")
         if cleaned == "default":
             raise HTTPException(status_code=400, detail="不能删除默认工作空间 default")
         if cleaned == hub.active_agent_id:
             raise HTTPException(status_code=409, detail="不能删除当前激活的工作空间，请先切换到其他工作空间")
-        if not (workspace_module.AGENTS_ROOT / cleaned).exists() and hub.get_known_workspace(cleaned) is None:
+        if not _workspace_exists(hub, cleaned):
             raise HTTPException(status_code=404, detail=f"工作空间 '{cleaned}' 不存在")
         if hub.has_active_runs(cleaned):
             raise HTTPException(status_code=409, detail=f"工作空间 '{cleaned}' 仍有正在执行的任务，请等待完成后再删除")
 
         hub.remove_workspace(cleaned)
-        agent_tools.AGENTS_ROOT = workspace_module.AGENTS_ROOT
-        result = agent_tools.delete_agent(cleaned)
-        if result.startswith("错误") or result.startswith("❌"):
-            raise HTTPException(status_code=400, detail=result)
-
+        _call_agent_tool(agent_tools.delete_agent, cleaned)
         return {"deleted": True, "agent_id": cleaned, "active_workspace": hub.active_agent_id}
 
     @router.get("/skills")
@@ -451,11 +443,7 @@ def build_system_router(hub: WorkspaceHub) -> APIRouter:
         ws = hub.resolve_workspace(request)
         skills = _scan_skills(ws.skills_dir)
         # 若单例注册表正指向该目录，顺带刷新以识别新放入的技能文件
-        registry = SkillRegistry.get_instance()
-        if registry._loaded and registry._loaded_dir == ws.skills_dir:
-            registry.skills.clear()
-            registry._loaded = False
-            registry.load_from_dir(ws.skills_dir)
+        SkillRegistry.get_instance().refresh_if_loaded(ws.skills_dir)
         return skills
 
     return router

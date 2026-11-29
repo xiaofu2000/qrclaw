@@ -514,6 +514,23 @@ def test_file_read_dedup_is_scoped_to_the_current_session(temp_dir):
         agent.set_session(None)
 
 
+def test_file_read_returns_content_again_after_history_compression(temp_dir):
+    """压缩或删改消息后历史版本变化，之前读到的内容已不在上下文里，再读要返回完整内容。"""
+    from qrclaw import run_context
+    from qrclaw.tools.filesystem import read_file
+    target = temp_dir / "notes.txt"
+    target.write_text("真正的内容", encoding="utf-8")
+    session = Session(temp_dir / "sessions", session_id="reader-compressed", resume=False)
+    run_context.set_session(session)
+    try:
+        assert "真正的内容" in read_file(str(target))
+        assert "未变更" in read_file(str(target))
+        session.history_version += 1  # 与 compressor.summarize 替换历史时一致
+        assert "真正的内容" in read_file(str(target))
+    finally:
+        run_context.set_session(None)
+
+
 def test_read_tracker_keeps_only_recent_sessions(monkeypatch):
     from qrclaw.tools import filesystem
     monkeypatch.setattr(filesystem, "_read_tracker", {})

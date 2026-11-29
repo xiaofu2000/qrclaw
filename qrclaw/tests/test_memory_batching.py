@@ -18,6 +18,12 @@ from qrclaw.server.session_service import SessionService
 from qrclaw.workspace import Workspace
 
 
+def collect_and_check(node, messages):
+    """收下新增正文，再判断是否到期提取。"""
+    node.collect(messages)
+    return node.should_extract()
+
+
 @pytest.fixture(autouse=True)
 def provide_fake_source_references(monkeypatch):
     """旧假模型迁移到来源协议；未知或显式来源保持原样供独立测试检查。"""
@@ -181,10 +187,10 @@ def test_long_conversation_and_tool_filter_share_same_body(tmp_path, virtual_tim
         {"role": "user", "uuid": "u", "content": "有效事实"},
         {"role": "assistant", "uuid": "a", "content": "已经确认"},
     ]
-    assert not node.check_and_extract(messages, 999999)
+    assert not collect_and_check(node, messages)
     assert node.get_stats()["pending_tokens"] == 2
     messages[-1]["content"] = "确" * 30
-    assert node.check_and_extract(messages, 0)
+    assert collect_and_check(node, messages)
     assert node.flush_pending() == 1
     text = analyzer.analyze.call_args.args[1]
     assert "有效事实" in text
@@ -207,7 +213,7 @@ def test_completed_progress_survives_restart(tmp_path, virtual_time, needs_updat
     resumed_analyzer = _analyzer()
     resumed = MemoryExtractionNode(WikiMemory(workspace.memory_dir), llm_analyzer=resumed_analyzer,
         session=Session(workspace.sessions_dir, session.session_id))
-    assert not resumed.check_and_extract(session.messages, 100000)
+    assert not collect_and_check(resumed, session.messages)
     assert resumed.get_pending_count() == 0
     assert resumed.flush_pending() == 0
     resumed_analyzer.analyze.assert_not_called()
@@ -350,7 +356,7 @@ def test_compression_preserves_original_pending_body(tmp_path, virtual_time):
     session.add({"role": "tool", "content": "工具机密结果不进入记忆"})
     node = MemoryExtractionNode(WikiMemory(workspace.memory_dir), llm_analyzer=_analyzer(), session=session)
     original = list(session.messages)
-    with patch("qrclaw.agent.get_extractor", return_value=node), patch("qrclaw.agent.is_sub_agent", return_value=False), \
+    with patch("qrclaw.run_context.get_extractor", return_value=node), patch("qrclaw.run_context.is_sub_agent", return_value=False), \
          patch("qrclaw.memory.compression.compressor._pick_recent", return_value=(original[-3:], original[:-3])), \
          patch("qrclaw.llm_service.get_llm_service", return_value=SimpleNamespace(chat=lambda *_: SimpleNamespace(content="压缩后的概括"))):
         assert summarize(session)
@@ -540,7 +546,7 @@ def test_main_request_controls_memory_lifecycle(tmp_path, virtual_time, mcp_fail
         return "任务已完成"
 
     with patch.object(agent._runner, "run", side_effect=execute), \
-         patch.object(agent, "_init_mcp", side_effect=RuntimeError("MCP 初始化失败") if mcp_failure else None, return_value=False):
+         patch.object(agent, "init_mcp", side_effect=RuntimeError("MCP 初始化失败") if mcp_failure else None, return_value=False):
         if mcp_failure:
             with pytest.raises(RuntimeError, match="MCP 初始化失败"):
                 agent.run("执行任务", session, Console(file=StringIO()), workspace, plan_enabled=True)

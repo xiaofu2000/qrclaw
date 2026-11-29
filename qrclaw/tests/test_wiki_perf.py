@@ -22,6 +22,14 @@ from qrclaw.memory.wiki import WikiMemory
 from qrclaw.tools.wiki_tools import reset_wiki_reads, search_wiki
 
 
+def _patch_selector_llm(monkeypatch, reply):
+    """让 Wiki 选页模型按 reply(messages) 返回正文，不发起真实调用。"""
+    from types import SimpleNamespace
+    from qrclaw.providers.base import LLMResponse
+    monkeypatch.setattr("qrclaw.memory.wiki.selection.wiki_selector.get_llm_service",
+                        lambda: SimpleNamespace(chat=lambda messages: LLMResponse(content=reply(messages))))
+
+
 # ── 性能炸弹 1 & 2：.wiki-state.json 内存缓存、单次读取与索引缓存 ────────────
 
 def test_list_pages_reads_state_once_and_caches_parsed_snapshot(tmp_path, monkeypatch):
@@ -202,7 +210,7 @@ def test_search_wiki_uses_local_hybrid_bm25_with_zero_llm_calls(tmp_path, monkey
     def forbid_llm(*_args, **_kwargs):
         raise AssertionError("search_wiki 不应调用 LLM 选页模型")
 
-    monkeypatch.setattr("qrclaw.memory.wiki.selection.wiki_selector.chat", forbid_llm)
+    _patch_selector_llm(monkeypatch, forbid_llm)
 
     res = json.loads(search_wiki("QRClaw 压缩 预算", limit=3))
     items = res["items"]
@@ -228,7 +236,7 @@ def test_search_wiki_uses_local_hybrid_bm25_with_zero_llm_calls(tmp_path, monkey
         seen_prompts.append(prompt)
         return '{"selected":[{"name":"上下文管理","reason":"命中压缩与预算","relevance":0.95}]}'
 
-    monkeypatch.setattr("qrclaw.memory.wiki.selection.wiki_selector.chat", inspect_selector_prompt)
+    _patch_selector_llm(monkeypatch, inspect_selector_prompt)
     selected = wiki.select_relevant_pages("QRClaw 怎么控制压缩和原文预算？", [], top_k=2)
     assert [p.name for p in selected] == ["上下文管理"]
     assert len(seen_prompts) == 1

@@ -10,11 +10,10 @@ Import 顺序说明：
 import argparse
 from rich.console import Console
 from rich.panel import Panel
-from qrclaw.logger import setup_logger
 from qrclaw.workspace import Workspace, is_valid_agent_id
-from qrclaw.config import LOG_LEVEL, LOG_MAX_DAYS, LOG_TO_FILE, LOG_TO_CONSOLE, LOG_CONSOLE_LEVEL
 from qrclaw.cli.input import get_input
 from qrclaw.cli.display import show_context_usage
+from qrclaw.cli.commands import setup_workspace_logger
 from qrclaw.cli.commands import session as session_cmd
 from qrclaw.cli.commands import skill as skill_cmd
 from qrclaw.cli.commands import agent as agent_cmd
@@ -50,13 +49,13 @@ def main() -> None:
     workspace = Workspace(agent_id=args.agent)
 
     # 2. 延迟导入各子模块（在 setup_logger 之前不能触发 get_logger）
-    import qrclaw.tools               # noqa: E402  触发所有工具注册
-    import qrclaw.sandbox.config      # noqa: E402  触发配置文件创建
+    import qrclaw.tools               # noqa: E402, F401  触发所有工具注册
+    import qrclaw.sandbox.config      # noqa: E402, F401  触发配置文件创建
     from qrclaw.tools.spawn_agent import set_console as set_spawn_console
     set_spawn_console(console)  # 注入 console，子 agent 完成时直接打印
     from qrclaw.agent import run
     from qrclaw.memory.context.session import Session
-    from qrclaw.heartbeat import get_default_heartbeat_content, execute_heartbeat_tasks
+    from qrclaw.heartbeat import ensure_heartbeat_file, execute_heartbeat_tasks
 
     # 3. 创建 Session（路径由 workspace 决定）
     from qrclaw.server.session_service import SessionService
@@ -68,19 +67,10 @@ def main() -> None:
     )
 
     # 4. 初始化日志（路径由 workspace 决定）
-    setup_logger(
-        session_id=session.session_id,
-        log_level=LOG_LEVEL,
-        log_to_file=LOG_TO_FILE,
-        log_to_console=LOG_TO_CONSOLE,
-        console_level=LOG_CONSOLE_LEVEL,
-        log_max_days=LOG_MAX_DAYS,
-        log_dir=workspace.logs_dir,
-    )
+    setup_workspace_logger(session.session_id, workspace)
 
     # 5. 初始化 HEARTBEAT.md（如果不存在）
-    if not workspace.heartbeat_file.exists():
-        workspace.heartbeat_file.write_text(get_default_heartbeat_content(), encoding="utf-8")
+    if ensure_heartbeat_file(workspace):
         console.print("[dim]已创建默认心跳任务配置: HEARTBEAT.md[/dim]\n")
 
     # 6. 启动心跳（可选）
@@ -151,7 +141,6 @@ def main() -> None:
             break
 
         if user_input == "clear":
-            from qrclaw.server.session_service import SessionService
             SessionService(workspace).delete_session(session.session_id)
             session.clear()
             console.print("[dim]会话已清除[/dim]\n")

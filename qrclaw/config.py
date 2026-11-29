@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from typing import Any, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -105,18 +106,36 @@ class MemorySettings(_Section):
     # 闲置多久后提取，以及两次提取的最短间隔（秒）。
     idle_seconds: float = Field(default=120, ge=0, allow_inf_nan=False)
     cooldown_seconds: float = Field(default=300, ge=0, allow_inf_nan=False)
-    # 记忆做梦（整理）参数与安全上限
-    dream_default_sessions: int = Field(default=20, gt=0)
-    dream_max_sessions: int = Field(default=100, gt=0)
-    dream_max_steps: int = Field(default=200, gt=0)
-    dream_max_tokens: int = Field(default=2_000_000, gt=0)
+    # 页面历史版本：保留天数，以及每页至少保留的最近版本数（当前版本始终保留）。
+    history_days: int = Field(default=30, gt=0)
+    history_keep: int = Field(default=20, gt=0)
+    # 整库版本：保留天数，以及至少保留的最近份数。
+    store_versions_days: int = Field(default=30, gt=0)
+    store_versions_keep: int = Field(default=5, gt=0)
+    # 记忆整理（做梦）：一次最多分析几个会话、没做过梦时取最近几天、几个分析员一组并行、每个 Agent 最多几步、单页上限（字节）。
+    dream_max_sessions: int = Field(default=20, gt=0, le=100)
+    dream_recent_days: int = Field(default=14, gt=0)
+    dream_parallel: int = Field(default=20, gt=0, le=64)
+    dream_max_steps: int = Field(default=40, gt=0)
     dream_page_max_bytes: int = Field(default=102400, gt=0)
-    dream_schedule_enabled: bool = False
-    # 整库版本与单页历史保留策略
-    store_versions_keep: int = Field(default=5, ge=1)
-    store_versions_days: int = Field(default=30, ge=1)
-    history_keep: int = Field(default=20, ge=1)
-    history_days: int = Field(default=30, ge=1)
+    # 发起前预检：记忆库页面数或总字节数超过提醒线就提醒（仍可发起）；
+    # 预估 token 数超过「llm.max_tokens × dream_max_context_ratio」就拒绝发起，整理员读不完整个库。
+    dream_warn_pages: int = Field(default=60, gt=0)
+    dream_warn_bytes: int = Field(default=307200, gt=0)
+    dream_max_context_ratio: float = Field(default=0.4, gt=0, le=1, allow_inf_nan=False)
+    # 定时整理记忆：默认开启，每天到这个本地时间（HH:MM）自动发起一次做梦，结果仍需用户在界面上确认才生效。
+    # 开启时还有超时兜底：距上次发起整理超过 48 小时就不等设定时刻直接发起（见 server/scheduler.py 的 DREAM_OVERDUE）。
+    dream_schedule_enabled: bool = True
+    dream_schedule_time: str = "03:00"
+
+    @field_validator("dream_schedule_time")
+    @classmethod
+    def _valid_schedule_time(cls, value: str) -> str:
+        cleaned = value.strip()
+        match = re.fullmatch(r"(\d{1,2}):(\d{2})", cleaned)
+        if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            raise ValueError("定时整理时间必须是 HH:MM 格式，例如 03:00")
+        return f"{int(match.group(1)):02d}:{match.group(2)}"
 
 
 class MCPSettings(_Section):
@@ -187,44 +206,74 @@ def load_settings(file_data: Mapping[str, Any] | None = None, env: Mapping[str, 
 
 settings = load_settings()
 
-# ── 兼容别名：现有模块按名字导入这些常量 ─────────────────────────────────────
-AGENT_NAME = settings.agent.name
-MAX_ITERATIONS = settings.agent.max_iterations
-PLAN_ENABLED = settings.agent.plan_enabled
-MAX_CONCURRENT_RUNS = settings.agent.max_concurrent_runs
-
-LLM_PROVIDER = settings.llm.provider
-LITELLM_API_KEY = settings.llm.api_key
-LITELLM_MODEL = settings.llm.model
-LITELLM_BASE_URL = settings.llm.base_url
-LITELLM_API_BASE = settings.llm.api_base
-LITELLM_PROXY_URL = settings.llm.proxy_url
-
-# 模型最大上下文窗口（token数）
-_MODEL_MAX_TOKENS = settings.llm.max_tokens
-
-COMPRESS_THRESHOLD_RATIO = settings.compress.threshold_ratio
-COMPRESS_THRESHOLD = int(_MODEL_MAX_TOKENS * COMPRESS_THRESHOLD_RATIO)
 # 压缩后目标范围：摘要 + 短期记忆 = 20%~25% 上下文窗口
 COMPRESS_TARGET_MIN_RATIO = 0.20  # 最小 20%，避免压缩太短
 COMPRESS_TARGET_MAX_RATIO = 0.25  # 最大 25%，避免压缩效果差
-# 摘要目标占 10% 上下文窗口（写进摘要提示词），近期原文默认占 12%
-COMPRESS_SUMMARY_TARGET_TOKENS = int(_MODEL_MAX_TOKENS * 0.10)
-COMPRESS_RECENT_MAX_TOKENS = settings.compress.recent_budget(_MODEL_MAX_TOKENS)
 
-TAVILY_API_KEY = settings.search.tavily_api_key
 
-HEARTBEAT_ENABLED = settings.heartbeat.enabled
-HEARTBEAT_INTERVAL = settings.heartbeat.interval
+def _compat_constants(s: Settings) -> dict[str, Any]:
+    """由 settings 推出的兼容常量；启动时写入模块，热加载时据此刷新各模块里的同名副本。"""
+    max_tokens = s.llm.max_tokens  # 模型最大上下文窗口（token数）
+    return {
+        "AGENT_NAME": s.agent.name,
+        "MAX_ITERATIONS": s.agent.max_iterations,
+        "PLAN_ENABLED": s.agent.plan_enabled,
+        "MAX_CONCURRENT_RUNS": s.agent.max_concurrent_runs,
+        "LLM_PROVIDER": s.llm.provider,
+        "LITELLM_API_KEY": s.llm.api_key,
+        "LITELLM_MODEL": s.llm.model,
+        "LITELLM_BASE_URL": s.llm.base_url,
+        "LITELLM_API_BASE": s.llm.api_base,
+        "LITELLM_PROXY_URL": s.llm.proxy_url,
+        "_MODEL_MAX_TOKENS": max_tokens,
+        "COMPRESS_THRESHOLD_RATIO": s.compress.threshold_ratio,
+        "COMPRESS_THRESHOLD": int(max_tokens * s.compress.threshold_ratio),
+        # 摘要目标占 10% 上下文窗口（写进摘要提示词），近期原文默认占 12%
+        "COMPRESS_SUMMARY_TARGET_TOKENS": int(max_tokens * 0.10),
+        "COMPRESS_RECENT_MAX_TOKENS": s.compress.recent_budget(max_tokens),
+        "TAVILY_API_KEY": s.search.tavily_api_key,
+        "HEARTBEAT_ENABLED": s.heartbeat.enabled,
+        "HEARTBEAT_INTERVAL": s.heartbeat.interval,
+        "LOG_LEVEL": s.log.level,
+        "LOG_MAX_DAYS": s.log.max_days,
+        "LOG_TO_FILE": s.log.to_file,
+        "LOG_TO_CONSOLE": s.log.to_console,
+        "LOG_CONSOLE_LEVEL": s.log.console_level,
+        "MCP_ENABLED": s.mcp.active,
+        "MCP_SERVERS": s.mcp.servers,
+    }
 
-LOG_LEVEL = settings.log.level
-LOG_MAX_DAYS = settings.log.max_days
-LOG_TO_FILE = settings.log.to_file
-LOG_TO_CONSOLE = settings.log.to_console
-LOG_CONSOLE_LEVEL = settings.log.console_level
 
-MCP_ENABLED = settings.mcp.active
-MCP_SERVERS = settings.mcp.servers
+# ── 兼容别名：现有模块按名字导入这些常量 ─────────────────────────────────────
+# 这里只声明名字和类型，方便 IDE 跳转、补全和 grep；取值统一来自 _compat_constants()，
+# 由下面的 globals().update 写入（热加载时 reload_settings 同样据此刷新）。
+# 增删常量时两处要一起改，test_config.py 会检查两边的名字一致。
+AGENT_NAME: str
+MAX_ITERATIONS: int
+PLAN_ENABLED: bool
+MAX_CONCURRENT_RUNS: int
+LLM_PROVIDER: str
+LITELLM_API_KEY: str
+LITELLM_MODEL: str
+LITELLM_BASE_URL: str
+LITELLM_API_BASE: str
+LITELLM_PROXY_URL: str
+_MODEL_MAX_TOKENS: int
+COMPRESS_THRESHOLD_RATIO: float
+COMPRESS_THRESHOLD: int
+COMPRESS_SUMMARY_TARGET_TOKENS: int
+COMPRESS_RECENT_MAX_TOKENS: int
+TAVILY_API_KEY: str
+HEARTBEAT_ENABLED: bool
+HEARTBEAT_INTERVAL: int
+LOG_LEVEL: str
+LOG_MAX_DAYS: int
+LOG_TO_FILE: bool
+LOG_TO_CONSOLE: bool
+LOG_CONSOLE_LEVEL: str
+MCP_ENABLED: bool
+MCP_SERVERS: list[dict[str, Any]]
+globals().update(_compat_constants(settings))
 
 _SYNC_MODULES = (
     "qrclaw.providers.litellm_provider",
@@ -246,13 +295,7 @@ _SYNC_MODULES = (
 def active_env_overrides(env: Mapping[str, str] | None = None) -> list[str]:
     """返回当前正受环境变量覆盖的配置字段列表（如 'llm.model'）。"""
     source = os.environ if env is None else env
-    active: list[str] = []
-    for name, (section, key) in ENV_OVERRIDES.items():
-        if name in source:
-            field_path = f"{section}.{key}"
-            if field_path not in active:
-                active.append(field_path)
-    return active
+    return list(dict.fromkeys(f"{section}.{key}" for name, (section, key) in ENV_OVERRIDES.items() if name in source))
 
 
 def reload_settings(file_data: Mapping[str, Any] | None = None, env: Mapping[str, str] | None = None) -> Settings:
@@ -264,38 +307,10 @@ def reload_settings(file_data: Mapping[str, Any] | None = None, env: Mapping[str
     new_settings = load_settings(file_data=file_data, env=env)
 
     # 原地更新 settings 各配置段，保证 `from qrclaw.config import settings` 的模块同步看到新值
-    for section_name in ("agent", "llm", "search", "log", "heartbeat", "compress", "memory", "mcp"):
+    for section_name in Settings.model_fields:
         setattr(settings, section_name, getattr(new_settings, section_name))
 
-    max_tokens = settings.llm.max_tokens
-    threshold_ratio = settings.compress.threshold_ratio
-    updated_consts: dict[str, Any] = {
-        "AGENT_NAME": settings.agent.name,
-        "MAX_ITERATIONS": settings.agent.max_iterations,
-        "PLAN_ENABLED": settings.agent.plan_enabled,
-        "MAX_CONCURRENT_RUNS": settings.agent.max_concurrent_runs,
-        "LLM_PROVIDER": settings.llm.provider,
-        "LITELLM_API_KEY": settings.llm.api_key,
-        "LITELLM_MODEL": settings.llm.model,
-        "LITELLM_BASE_URL": settings.llm.base_url,
-        "LITELLM_API_BASE": settings.llm.api_base,
-        "LITELLM_PROXY_URL": settings.llm.proxy_url,
-        "_MODEL_MAX_TOKENS": max_tokens,
-        "COMPRESS_THRESHOLD_RATIO": threshold_ratio,
-        "COMPRESS_THRESHOLD": int(max_tokens * threshold_ratio),
-        "COMPRESS_SUMMARY_TARGET_TOKENS": int(max_tokens * 0.10),
-        "COMPRESS_RECENT_MAX_TOKENS": settings.compress.recent_budget(max_tokens),
-        "TAVILY_API_KEY": settings.search.tavily_api_key,
-        "HEARTBEAT_ENABLED": settings.heartbeat.enabled,
-        "HEARTBEAT_INTERVAL": settings.heartbeat.interval,
-        "LOG_LEVEL": settings.log.level,
-        "LOG_MAX_DAYS": settings.log.max_days,
-        "LOG_TO_FILE": settings.log.to_file,
-        "LOG_TO_CONSOLE": settings.log.to_console,
-        "LOG_CONSOLE_LEVEL": settings.log.console_level,
-        "MCP_ENABLED": settings.mcp.active,
-        "MCP_SERVERS": settings.mcp.servers,
-    }
+    updated_consts = _compat_constants(settings)
     globals().update(updated_consts)
 
     for module_name in _SYNC_MODULES:

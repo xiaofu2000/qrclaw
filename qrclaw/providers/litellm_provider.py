@@ -79,18 +79,46 @@ class LiteLLMProvider(LLMProvider):
     """
 
     def __init__(self):
-        self._api_key = LITELLM_API_KEY
-        self._base_url = LITELLM_BASE_URL or LITELLM_API_BASE or None
-        self._proxy_url = LITELLM_PROXY_URL or None
+        self._configure(LITELLM_API_KEY, LITELLM_MODEL, LITELLM_BASE_URL, LITELLM_API_BASE, LITELLM_PROXY_URL)
 
-        # 自动推断 provider 前缀
-        self._model = _infer_provider(LITELLM_MODEL, self._base_url)
-
-        # LiteLLM 配置
+        # LiteLLM 全局开关（模块级副作用，不是死代码）
         litellm.drop_params = True  # 忽略不支持的参数
         litellm.set_verbose = False
 
         logger.info(f"LiteLLM 渠道已初始化: model={self._model}")
+
+    def _configure(self, api_key, model: str, base_url, api_base, proxy_url) -> None:
+        """保存连接参数；base_url 优先于 api_base，并按地址自动推断 provider 前缀。"""
+        self._api_key = api_key
+        self._base_url = base_url or api_base or None
+        self._proxy_url = proxy_url or None
+        self._model = _infer_provider(model, self._base_url)
+
+    def _base_kwargs(self, messages: list[dict]) -> dict:
+        """chat 与 instructor 共用的请求参数：模型、清洗后的消息、API Key 与地址。"""
+        kwargs: dict = {"model": self._model, "messages": self._sanitize(messages)}
+        if self._api_key:
+            kwargs["api_key"] = self._api_key
+        if self._base_url:
+            kwargs["api_base"] = self._base_url
+        return kwargs
+
+    @staticmethod
+    def _build_response(content: str, reasoning_content, tool_calls: list[ToolCall],
+                        finish_reason: str, usage, raw=None) -> LLMResponse:
+        """组装统一响应：有工具调用时 finish_reason 记为 tool_calls（截断的 length 除外）。"""
+        if tool_calls and finish_reason != "length":
+            finish_reason = "tool_calls"
+        return LLMResponse(
+            content=content,
+            reasoning_content=reasoning_content,
+            tool_calls=tool_calls,
+            finish_reason=finish_reason,
+            prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+            completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
+            total_tokens=getattr(usage, "total_tokens", 0) or 0,
+            raw=raw,
+        )
 
     @staticmethod
     def _sanitize(messages: list[dict]) -> list[dict]:
@@ -137,16 +165,7 @@ class LiteLLMProvider(LLMProvider):
         """
         check_cancelled()
 
-        kwargs = {
-            "model": self._model,
-            "messages": self._sanitize(messages),
-        }
-
-        # API 配置
-        if self._api_key:
-            kwargs["api_key"] = self._api_key
-        if self._base_url:
-            kwargs["api_base"] = self._base_url
+        kwargs = self._base_kwargs(messages)
         if self._proxy_url:
             kwargs["proxy"] = self._proxy_url
 
@@ -176,18 +195,14 @@ class LiteLLMProvider(LLMProvider):
                 break
             except TaskCancelledError:
                 raise
-            except (RateLimitError, ServiceUnavailableError, APIConnectionError) as e:
+            except (RateLimitError, ServiceUnavailableError, APIConnectionError, APIError) as e:
                 last_error = e
                 if attempt < max_retries - 1:
                     wait = 2 ** attempt
-                    logger.warning(f"LiteLLM 请求失败（{type(e).__name__}），第 {attempt + 1} 次重试，等待 {wait}s...")
-                    check_cancelled()
-                    interruptible_sleep(wait)
-            except APIError as e:
-                last_error = e
-                if attempt < max_retries - 1:
-                    wait = 2 ** attempt
-                    logger.warning(f"LiteLLM API 错误（{e.status_code}），第 {attempt + 1} 次重试，等待 {wait}s...")
+                    reason = (f"请求失败（{type(e).__name__}）"
+                              if isinstance(e, (RateLimitError, ServiceUnavailableError, APIConnectionError))
+                              else f"API 错误（{e.status_code}）")
+                    logger.warning(f"LiteLLM {reason}，第 {attempt + 1} 次重试，等待 {wait}s...")
                     check_cancelled()
                     interruptible_sleep(wait)
             except Exception as e:
@@ -211,28 +226,10 @@ class LiteLLMProvider(LLMProvider):
                     arguments=tc.function.arguments,
                 ))
 
-        # finish_reason 修正
-        finish_reason = choice.finish_reason
-        if tool_calls and finish_reason != "length":
-            finish_reason = "tool_calls"
-
-        # 提取 usage
-        usage = getattr(response, "usage", None) or {}
-        prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
-        completion_tokens = getattr(usage, "completion_tokens", 0) or 0
-        total_tokens = getattr(usage, "total_tokens", 0) or 0
-
-        logger.info(f"LiteLLM 响应成功: {total_tokens} tokens")
-        return LLMResponse(
-            content=message.content or "",
-            reasoning_content=reasoning_content,
-            tool_calls=tool_calls,
-            finish_reason=finish_reason,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-            raw=response,
-        )
+        result = self._build_response(message.content or "", reasoning_content, tool_calls,
+                                      choice.finish_reason, getattr(response, "usage", None), raw=response)
+        logger.info(f"LiteLLM 响应成功: {result.total_tokens} tokens")
+        return result
 
     def _chat_stream(self, kwargs: dict, on_delta: Callable[[str], None]) -> LLMResponse:
         """逐块转发正文，并拼装工具调用和最终用量供 ReAct 循环使用。"""
@@ -286,43 +283,22 @@ class LiteLLMProvider(LLMProvider):
                      thought_signature=item["thought_signature"] or None)
             for _, item in sorted(tool_parts.items())
         ]
-        if tool_calls and finish_reason != "length":
-            finish_reason = "tool_calls"
         if usage is None:
             logger.warning("LiteLLM 流式响应未返回 token 用量")
-        return LLMResponse(
-            content="".join(contents),
-            reasoning_content="".join(reasoning) or None,
-            tool_calls=tool_calls,
-            finish_reason=finish_reason,
-            prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-            completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
-            total_tokens=getattr(usage, "total_tokens", 0) or 0,
-        )
+        return self._build_response("".join(contents), "".join(reasoning) or None, tool_calls, finish_reason, usage)
 
     def make_instructor_kwargs(self, messages: list[dict], temperature: float = 0.1) -> dict:
         """
         返回给 instructor 用的基础 kwargs（model、messages、api 配置）。
         调用方追加 response_model / max_retries 等参数后传给 instructor client。
         """
-        kwargs: dict = {
-            "model": self._model,
-            "messages": self._sanitize(messages),
-            "temperature": temperature,
-        }
-        if self._api_key:
-            kwargs["api_key"] = self._api_key
-        if self._base_url:
-            kwargs["api_base"] = self._base_url
-        return kwargs
+        return {**self._base_kwargs(messages), "temperature": temperature}
 
     def reload(self) -> None:
         """从最新运行配置热刷新 API Key、Base URL、代理与模型名称，无需重启服务。"""
         from qrclaw import config
 
-        self._api_key = config.settings.llm.api_key
-        self._base_url = config.settings.llm.base_url or config.settings.llm.api_base or None
-        self._proxy_url = config.settings.llm.proxy_url or None
-        self._model = _infer_provider(config.settings.llm.model, self._base_url)
+        llm = config.settings.llm
+        self._configure(llm.api_key, llm.model, llm.base_url, llm.api_base, llm.proxy_url)
         logger.info(f"LiteLLM 渠道已热更新: model={self._model}")
 

@@ -1,0 +1,36 @@
+/* 设置页「定时任务」区块 */
+.schedule-block {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+}
+.schedule-block .settings-checkbox-row span { display: inline-flex; align-items: center; gap: 6px; font-weight: 560; }
+.schedule-hint { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.schedule-hint b { color: var(--ink); font-weight: 600; }
+.schedule-field { max-width: 280px; }
+.schedule-status {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0;
+  font-size: 13px;
+}
+.schedule-status > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.schedule-status dt { color: var(--muted); font-size: 12px; }
+.schedule-status dd { margin: 0; overflow-wrap: anywhere; }
+.schedule-status code { font-family: var(--mono); font-size: 12px; }
+.schedule-history { font-size: 13px; }
+.schedule-history > summary { cursor: pointer; color: var(--muted); }
+.schedule-history ol { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.schedule-history li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised); }
+.schedule-history-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.schedule-history-tasks, .schedule-history-result { margin: 6px 0 0; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
+.schedule-history-result { color: var(--muted); }
+.schedule-inline-actions { display: flex; gap: 8px; }
+.schedule-inline-actions button {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 12px;
+  border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink); background: var(--surface-raised); font-size: 13px;
+}
+.schedule-inline-actions button:hover:not(:disabled) { background: var(--surface-soft); }
+.schedule-error { margin: 0; color: var(--danger); font-size: 13px; }
+.schedule-notice { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--success); font-size: 13px; }
+@media (max-width: 720px) {
+  .schedule-status { grid-template-columns: minmax(0, 1fr); }
+  .schedule-field { max-width: none; }
+}

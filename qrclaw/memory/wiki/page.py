@@ -5,9 +5,21 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 import re
 import hashlib
+from pathlib import Path
 from typing import Optional
 
 import yaml
+
+
+def page_path(pages_dir, name: str):
+    """页面名校验并返回文件路径：不能为空、不能有首尾空白、不能含路径分隔符和换行，不能越出 pages_dir。"""
+    pages_dir = Path(pages_dir)
+    if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name.encode("utf-8")) > 252 or any(c in name for c in "/\\\r\n\0"):
+        raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
+    path = pages_dir / f"{name}.md"
+    if not path.resolve().is_relative_to(pages_dir.resolve()):
+        raise ValueError(f"无效的 Wiki 页面名称: {name!r}")
+    return path
 
 
 def wiki_links(content: str) -> list[str]:
@@ -69,6 +81,11 @@ class WikiPage:
                    updated_at=cls._parse_dt(fields.get("updated_at")), revision=revision,
                    source_ids=fields.get("source_ids", []), status=status,
                    applied_batches=fields.get("applied_batches", []))
+
+    @classmethod
+    def from_file(cls, path: Path, fallback_name: str = "") -> Optional["WikiPage"]:
+        """读取页面文件；未给页面名时用文件名。"""
+        return cls.from_markdown(path.read_text(encoding="utf-8"), fallback_name=fallback_name or path.stem)
 
     @staticmethod
     def _parse_frontmatter(text: str) -> dict:

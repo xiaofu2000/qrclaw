@@ -76,7 +76,7 @@
   color: var(--success); background: color-mix(in srgb, var(--success) 14%, var(--surface));
   border-color: color-mix(in srgb, var(--success) 35%, var(--line));
 }
-.settings-badge.warning, .settings-badge.not_connected {
+.settings-badge.warning, .settings-badge.not_connected, .settings-badge.connecting {
   color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, var(--surface));
   border-color: color-mix(in srgb, var(--warning) 35%, var(--line));
 }

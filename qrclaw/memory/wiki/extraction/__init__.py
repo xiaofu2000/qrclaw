@@ -12,25 +12,11 @@ Wiki Extraction Module - 从 memory_extraction.py 拆分出的提取逻辑
 """
 
 from qrclaw.memory.wiki.extraction.config import ExtractionConfig
-from qrclaw.memory.wiki.extraction.schemas import (
-    WikiPageSchema,
-    ConsolidatePageSchema,
-    ExtractionSchema,
-)
-# WikiLLMAnalyzer 需要 instructor 依赖，延迟导入
-try:
-    from qrclaw.memory.wiki.extraction.llm import WikiLLMAnalyzer
-except ImportError:
-    WikiLLMAnalyzer = None  # type: ignore
 from qrclaw.memory.wiki.extraction.indexer import ExtractionIndexer
 from qrclaw.memory.wiki.extraction.runner import ExtractionRunner
 
 __all__ = [
     "ExtractionConfig",
-    "WikiPageSchema",
-    "ConsolidatePageSchema",
-    "ExtractionSchema",
-    "WikiLLMAnalyzer",
     "ExtractionIndexer",
     "ExtractionRunner",
 ]
