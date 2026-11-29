@@ -98,6 +98,8 @@ API 默认只监听 `127.0.0.1:8765`，提供 `/health`、`/v1/models`、`/v1/se
 
 除了手动发起，还有两种触发方式：每天定时整理（`memory.dream_schedule_enabled`，默认开启，可在「系统设置 → 定时任务」关闭；`memory.dream_schedule_time` 为本地时间 `HH:MM`，默认 `03:00`；环境变量 `MEMORY_DREAM_SCHEDULE_ENABLED`、`MEMORY_DREAM_SCHEDULE_TIME`），或者在对话里说「整理一下记忆」，由主 Agent 调用 `start_memory_dream` 在后台发起。定时整理只在 Web 服务运行时触发：到点时服务没开不补跑，同一天只一次，没有新对话、已有整理在跑、上次结果还没处理时跳过并记下原因。为了不让设定时刻总在休眠的电脑一直错过，开启定时整理后还有一条超时兜底：距上次发起整理超过 48 小时（或从没整理过），服务开着时就直接发起一次（启动 10 分钟后开始、每 10 分钟检查一次，同样在没有新对话、已有整理在跑、上次结果还没处理时不发起）。任何方式发起的整理都不会自动生效，需要在「整理记忆」里确认切换；正在进行的会话不参与整理。
 
+记忆库变大以后有两道保护。发起前预检：记忆库预估 token 超过模型上下文上限的 40%（`memory.dream_max_context_ratio`，环境变量 `MEMORY_DREAM_MAX_CONTEXT_RATIO`）时拒绝发起，提示先清理或拆分；页面数超过 60（`memory.dream_warn_pages`）或总大小超过 300 KB（`memory.dream_warn_bytes`）时只提醒，仍可发起；发起页同时显示这次整理的预估用量（量级估计）。整理员没跑完（出错或步数用完）时，任务仍会完成并标记为「部分完成」，分析员已经补进副本的内容可以照常检查和切换。
+
 接口位于 `/v1/wiki`：`GET /pages`、`GET /pages/{name}`、`PATCH /pages/{name}`、`DELETE /pages/{name}?revision=版本`、`GET /status`、`POST /lint`、`POST /pages/{name}/repair`。本机访问限制与聊天接口相同；远程访问需要 `QRCLAW_API_TOKEN`。
 
 主 Agent 在 Direct 和 Plan 中均可使用 `list_wiki_pages`、`search_wiki`、`read_wiki_page`、`lint_wiki`。搜索最多 5 项，Plan 精选最多 20 个候选摘要；正文单次约 2000 token、单轮约 8000 token，按版本和范围去重，并返回续读位置、来源状态及反向引用。普通聊天搜索不额外调用检索模型，Plan 沿用原有筛选模型。规则检查不调用模型；仅用户明确要求时通过 `lint_wiki(semantic=true)` 检查疑似语义冲突，不自动删除页面。
