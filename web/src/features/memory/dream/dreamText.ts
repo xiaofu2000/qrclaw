@@ -32,19 +32,43 @@ export function stageStates(dream: Pick<DreamDetail, 'status' | 'stage' | 'appli
 }
 
 export const dreamStatusLabels: Record<string, string> = { pending: '排队中', running: '进行中', completed: '已完成，等你确认', failed: '失败', canceled: '已取消' }
+type StatusFields = Pick<DreamSummary, 'status' | 'applied_at' | 'archived_at' | 'partial_reason'>
+/** 只完成了一部分、还没切换也没放弃：整理员没跑完，但结果照常可以检查和切换。 */
+export const isPartialPending = (dream: StatusFields) => dream.status === 'completed' && !!dream.partial_reason && !dream.applied_at && !dream.archived_at
 /** 任务的总体状态，已切换、已放弃优先显示。 */
-export function dreamStatusText(dream: Pick<DreamSummary, 'status' | 'applied_at' | 'archived_at'>) {
+export function dreamStatusText(dream: StatusFields) {
   if (dream.applied_at) return '已切换到新库'
   if (dream.archived_at) return '已放弃'
+  if (isPartialPending(dream)) return '部分完成，等你确认'
   return dreamStatusLabels[dream.status] || dream.status
 }
-export const agentStatusLabels: Record<string, string> = { pending: '等待中', running: '运行中', done: '已完成', failed: '失败', skipped: '已跳过', canceled: '已取消' }
+/** 状态标签的样式类：部分完成额外加 partial，用提醒色。 */
+export const dreamStatusClass = (dream: StatusFields) => `dream-status ${dream.status}${isPartialPending(dream) ? ' partial' : ''}`
+export const agentStatusLabels: Record<string, string> = { pending: '等待中', running: '运行中', done: '已完成', failed: '失败', skipped: '已跳过', canceled: '已取消', incomplete: '没整理完' }
 export const triggerLabels: Record<DreamTrigger, string> = { manual: '手动', schedule: '定时', chat: '对话触发' }
 export const triggerText = (trigger?: string) => triggerLabels[(trigger || 'manual') as DreamTrigger] || trigger || '手动'
 
 export const numberText = (value?: number) => (value || 0).toLocaleString('zh-CN')
 export const usageText = (usage?: DreamUsage | null) => usage ? `输入 ${numberText(usage.input_tokens)} · 输出 ${numberText(usage.output_tokens)} token` : '没有记录'
 export const timeText = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN') : '—'
+/** 去掉小数末尾的 0：19.40 → 19.4，93.0 → 93。 */
+const trimmed = (value: number, digits: number) => String(Number(value.toFixed(digits)))
+/** 粗略的大数：不到 1 万照写（取整到百），以上写成「3.8 万」「93 万」「1.2 亿」。 */
+export function roughText(value?: number) {
+  const number = Math.max(0, value || 0)
+  if (number >= 1e8) return `${trimmed(number / 1e8, 1)} 亿`
+  if (number >= 1e4) return `${trimmed(number / 1e4, number >= 1e6 ? 0 : 1)} 万`
+  return numberText(number >= 1000 ? Math.round(number / 100) * 100 : Math.round(number))
+}
+/** 字节数写成好读的大小：不到 1 KB 写字节，不到 1 MB 写 KB，再往上写 MB。 */
+export function bytesText(value?: number) {
+  const bytes = Math.max(0, value || 0)
+  if (bytes < 1024) return `${bytes} 字节`
+  if (bytes < 1024 * 1024) return `${trimmed(bytes / 1024, bytes < 10 * 1024 ? 1 : 0)} KB`
+  return `${trimmed(bytes / 1024 / 1024, 1)} MB`
+}
+/** 占上限的百分比；上限无效时返回 null。 */
+export const shareText = (value: number, limit: number) => limit > 0 ? `${Math.round(value / limit * 100)}%` : null
 
 /** 用大白话解释每个工具在做什么，方便对照过程记录。 */
 export const toolExplain: Record<string, string> = {

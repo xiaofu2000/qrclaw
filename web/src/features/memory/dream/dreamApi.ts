@@ -1,5 +1,5 @@
 import { jsonBody, type ApiClient } from '../../../lib/api'
-import type { DreamApplyPreview, DreamApplyResult, DreamCandidate, DreamDetail, DreamPage, DreamSteps, DreamSummary } from './types'
+import type { DreamApplyPreview, DreamApplyResult, DreamCandidate, DreamDetail, DreamPage, DreamPreflight, DreamSteps, DreamSummary } from './types'
 
 export type DreamApiClient = Pick<ApiClient, 'request'>
 const base = '/v1/wiki/dreams'
@@ -10,7 +10,11 @@ export function createDreamApi(api: DreamApiClient) {
   return {
     /** 候选会话，selected 是默认勾选。 */
     candidates(signal?: AbortSignal) { return api.request<{ items: DreamCandidate[] }>(`${base}/candidates`, { signal }) },
-    /** 发起；已有一次在跑时返回 409。 */
+    /** 发起前预检：记忆库大小、提醒线和拒绝线、预估用量；会话 ID 不存在时返回 400。 */
+    preflight(sessionIds: string[], signal?: AbortSignal) {
+      return api.request<DreamPreflight>(`${base}/preflight`, { ...jsonBody('POST', { session_ids: sessionIds }), signal })
+    },
+    /** 发起；已有一次在跑时返回 409，记忆库太大时返回 400。 */
     start(sessionIds: string[], instructions: string) {
       return api.request<DreamDetail>(base, jsonBody('POST', { session_ids: sessionIds, instructions }))
     },

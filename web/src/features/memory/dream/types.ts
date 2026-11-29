@@ -19,6 +19,8 @@ export type DreamSummary = {
   id: string; status: DreamStatus; stage: DreamStage; instructions: string; trigger?: DreamTrigger
   created_at: string; ended_at: string | null; applied_at: string | null; archived_at: string | null
   usage: DreamUsage; error: string | null; session_count: number; check: DreamCheck | null
+  /** 有值表示只完成了一部分（status 仍是 completed，照常检查和切换），内容是后端写好的中文原因；旧记录没有这个字段。 */
+  partial_reason?: string | null
 }
 /** 详情：完整的 dream.json。 */
 export type DreamDetail = Omit<DreamSummary, 'session_count'> & {
@@ -27,6 +29,16 @@ export type DreamDetail = Omit<DreamSummary, 'session_count'> & {
   applied?: { restored: string[]; kept: string[]; removed: string[]; requeued: string[]; backup: string }
 }
 export type DreamCandidate = { id: string; title: string; updated_at: string; message_count: number; selected: boolean }
+/** 发起前预检：blocked 表示记忆库太大、发起会被拒绝；warn 超过提醒线但仍可发起；messages 是后端写好的中文原因。 */
+export type DreamPreflightLevel = 'ok' | 'warn' | 'blocked'
+/** store 是现在的记忆库大小；limits 里 max_tokens 是拒绝线（模型上下文上限 context_tokens 的一个比例）；estimate 只是量级估计。 */
+export type DreamPreflight = {
+  level: DreamPreflightLevel; messages: string[]
+  store: { pages: number; bytes: number; tokens: number }
+  limits: { warn_pages: number; warn_bytes: number; max_tokens: number; context_tokens: number }
+  sessions: { count: number; tokens: number }
+  estimate: { input_tokens: number }
+}
 
 /** 过程记录里的一次工具调用；result 过长时后端已截断。 */
 export type DreamToolRecord = { name: string; arguments: unknown; result: string }

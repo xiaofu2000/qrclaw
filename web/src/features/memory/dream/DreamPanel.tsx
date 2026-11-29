@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { ArrowUpRight, Ban, Bot, CalendarClock, Check, ChevronDown, ChevronLeft, CircleX, CodeXml, History, LoaderCircle, MessageSquare, Moon, Play, RefreshCw, TriangleAlert, UserRound, Wrench, X } from 'lucide-react'
+import { ArrowUpRight, Ban, Bot, CalendarClock, Check, ChevronDown, ChevronLeft, CircleX, CodeXml, Gauge, History, LoaderCircle, MessageSquare, Moon, Play, RefreshCw, TriangleAlert, UserRound, Wrench, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { foldDiff, lineDiff } from './lineDiff'
-import { analyzerName, agentStatusLabels, changeLabels, dreamStatusText, isActive, numberText, ORGANIZER, STAGES, stageStates, timeText, toolExplain, triggerText, usageText } from './dreamText'
-import type { DreamAgentState, DreamCheck, DreamDetail, DreamPageVersion, DreamStep, DreamSteps, DreamToolRecord, DreamUsage } from './types'
+import { analyzerName, agentStatusLabels, bytesText, changeLabels, dreamStatusClass, dreamStatusText, isActive, numberText, ORGANIZER, roughText, shareText, STAGES, stageStates, timeText, toolExplain, triggerText, usageText } from './dreamText'
+import type { DreamAgentState, DreamCheck, DreamDetail, DreamPageVersion, DreamPreflight, DreamStep, DreamSteps, DreamToolRecord, DreamUsage } from './types'
 import type { DreamWorkspace } from './useDreamWorkspace'
 import './dream.css'
 
@@ -77,10 +77,35 @@ export function DreamPanel({ dream, onOpenMemoryPage }: { dream: DreamWorkspace;
   </section>
 }
 
-/** 发起：勾选会话、填写整理方向。 */
+/** 发起前检查：记忆库多大、离上限多远、这次大概用多少 token；太大时说明为什么不能发起。结果没回来时先占住位置，页面不跳。 */
+function preflightView(preflight: DreamPreflight | null, loading: boolean) {
+  const heading = <div className="dream-section-heading"><h3><Gauge size={15} aria-hidden="true" />3. 发起前检查</h3>
+    {loading && preflight && <span className="dream-hint"><LoaderCircle className="dream-spin" size={12} aria-hidden="true" />正在重新检查…</span>}</div>
+  if (!preflight) return <section className="dream-section dream-preflight" aria-label="发起前检查" aria-busy={loading}>{heading}
+    <p className="memory-muted dream-preflight-empty">{loading ? <><LoaderCircle className="dream-spin" size={12} aria-hidden="true" />正在检查记忆库大小和预估用量…</>
+      : '暂时无法预估记忆库大小和用量，仍然可以发起；记忆库太大时发起会被拒绝并说明原因。'}</p>
+  </section>
+  const { store, limits, sessions, estimate } = preflight
+  const share = shareText(store.tokens, limits.max_tokens)
+  const reasons = preflight.messages.length || preflight.level !== 'blocked' ? preflight.messages : ['记忆库太大，超过了一次能整理的上限。']
+  return <section className={`dream-section dream-preflight ${preflight.level}`} aria-label="发起前检查" aria-busy={loading}>{heading}
+    <dl className="dream-preflight-facts">
+      <div><dt>记忆库现在</dt><dd>{numberText(store.pages)} 页 · {bytesText(store.bytes)} · 约 {roughText(store.tokens)} token
+        <small>上限约 {roughText(limits.max_tokens)} token{share ? `，已用 ${share}` : ''}</small></dd></div>
+      <div><dt>这次预估用量</dt><dd>约 {roughText(estimate.input_tokens)} 输入 token
+        <small>勾选的 {numberText(sessions.count)} 个会话约 {roughText(sessions.tokens)} token；这是粗略估计，实际可能相差数倍。</small></dd></div>
+    </dl>
+    <p className="dream-hint">超过 {numberText(limits.warn_pages)} 页或 {bytesText(limits.warn_bytes)} 会提醒；超过约 {roughText(limits.max_tokens)} token（模型一次最多能看约 {roughText(limits.context_tokens)} token）就不能发起。</p>
+    {preflight.level !== 'ok' && !!reasons.length && <div className={`dream-warning${preflight.level === 'blocked' ? ' blocked' : ''}`} role={preflight.level === 'blocked' ? 'alert' : 'status'}>
+      <TriangleAlert size={13} aria-hidden="true" /><div>{reasons.map((text, index) => <p key={index}>{text}</p>)}</div></div>}
+  </section>
+}
+
+/** 发起：勾选会话、填写整理方向、看发起前检查。 */
 function startView(dream: DreamWorkspace) {
   const running = dream.active && isActive(dream.active) ? dream.active : null
   const candidates = dream.candidates
+  const blocked = dream.preflight?.level === 'blocked'
   return <>
     {running && <div className="memory-notice dream-running-banner" role="status"><span>有一次整理正在进行（{STAGES.find(stage => stage.id === running.stage)?.title || running.stage}阶段），同一时间只能跑一次。</span>
       <button onClick={() => dream.viewDream(running.id)}>查看进度<ArrowUpRight size={13} aria-hidden="true" /></button></div>}
@@ -101,10 +126,12 @@ function startView(dream: DreamWorkspace) {
           placeholder="例如：重点关注编码风格偏好；忽略一次性的调试记录。" /></label>
       <p className="dream-hint">会原样交给每个分析员和整理员。适合给整体方向，「把第几句改成什么」这类指令基本无效，逐句修改请直接编辑结果。</p>
     </section>
+    {preflightView(dream.preflight, dream.preflightLoading)}
     <div className="memory-actions dream-start-actions">
-      <button className="memory-primary-button" disabled={dream.mutating || !dream.picked.length || !!running} onClick={() => void dream.start()}>
+      <button className="memory-primary-button" disabled={dream.mutating || !dream.picked.length || !!running || blocked} onClick={() => void dream.start()}>
         <Play size={14} aria-hidden="true" />{dream.mutating ? '正在发起…' : `开始整理（${dream.picked.length} 个会话）`}</button>
-      <span className="dream-hint">全程只改副本，原记忆库不受影响，日常的记忆提取也照常进行。</span>
+      {blocked ? <span className="memory-error-text">记忆库太大，现在不能发起：原因见上面的「发起前检查」，先删掉或合并一些页面再来。</span>
+        : <span className="dream-hint">全程只改副本，原记忆库不受影响，日常的记忆提取也照常进行。</span>}
     </div>
   </>
 }
@@ -116,17 +143,18 @@ function historyView(dream: DreamWorkspace) {
       <label className="dream-check"><input type="checkbox" checked={dream.showArchived} onChange={event => dream.setShowArchived(event.target.checked)} />显示已放弃的</label></div>
     {dream.history === null ? <p className="memory-muted">正在读取…</p> : !dream.history.length ? <p className="memory-muted">还没有整理过记忆。</p>
       : <div className="dream-history">{dream.history.map(item => <button key={item.id} className="dream-history-item" onClick={() => dream.viewDream(item.id)}>
-        <span className="dream-history-line"><strong>{timeText(item.created_at)}</strong>{triggerTag(item.trigger)}<span className={`dream-status ${item.status}`}>{dreamStatusText(item)}</span></span>
+        <span className="dream-history-line"><strong>{timeText(item.created_at)}</strong>{triggerTag(item.trigger)}<span className={dreamStatusClass(item)}>{dreamStatusText(item)}</span></span>
         <span className="dream-history-meta">{item.session_count} 个会话 · {usageText(item.usage)}
           {item.check ? ` · 新增 ${item.check.added.length} · 修改 ${item.check.changed.length} · 删除 ${item.check.removed.length} · 合并 ${Object.keys(item.check.merged).length}` : ''}</span>
         {item.instructions && <span className="dream-history-meta">方向：{item.instructions}</span>}
+        {item.partial_reason && <span className="dream-partial-text">只完成了一部分：{item.partial_reason}</span>}
         {item.error && <span className="memory-error-text">{item.error}</span>}
       </button>)}</div>}
   </section>
 }
 
-/** 一个 Agent 的卡片：状态、步数、总结；点开回看过程。 */
-function agentCard(dream: DreamWorkspace, name: string, title: string, state: DreamAgentState, extra?: string) {
+/** 一个 Agent 的卡片：状态、步数、总结；点开回看过程。note 是额外的说明（比如整理员没跑完）。 */
+function agentCard(dream: DreamWorkspace, name: string, title: string, state: DreamAgentState, extra?: string, note?: string) {
   const opened = dream.agent === name
   return <div className={`dream-agent ${state.status}`} key={name}>
     <button className="dream-agent-button" aria-expanded={opened} onClick={() => dream.openAgent(name)}>
@@ -135,6 +163,7 @@ function agentCard(dream: DreamWorkspace, name: string, title: string, state: Dr
         <span>{state.steps || 0} 步</span>{state.changes !== undefined && <span>改动 {state.changes} 次</span>}{extra && <span>{extra}</span>}
         <span className="dream-agent-open">{opened ? '收起过程' : '回看过程'}<ChevronDown size={13} aria-hidden="true" /></span></span>
     </button>
+    {note && <p className="dream-agent-note"><TriangleAlert size={12} aria-hidden="true" />{note}</p>}
     {state.summary && <p className="dream-agent-summary">{state.summary}</p>}
     {state.error && <p className="memory-error-text">{state.error}</p>}
     {opened && stepsView(dream, state)}
@@ -149,9 +178,11 @@ function detailView(dream: DreamWorkspace, confirmArchive: boolean, setConfirmAr
   const finished = detail.sessions.filter(session => !['pending', 'running'].includes(session.status)).length
   const busy = detail.sessions.filter(session => session.status === 'running').length
   const decidable = detail.status === 'completed' && !detail.applied_at && !detail.archived_at
+  const organizerNote = detail.organizer.status === 'incomplete' ? '步数用完了，没有整理完；它已经做完的改动保留在副本里。'
+    : detail.organizer.status === 'failed' && detail.status === 'completed' ? '中途出错，没有整理完；它已经做完的改动保留在副本里。' : undefined
   return <>
     <section className="dream-summary" aria-label="任务概况">
-      <div className="dream-summary-line"><span className={`dream-status ${detail.status}`}>{running && <LoaderCircle className="dream-spin" size={13} aria-hidden="true" />}{dreamStatusText(detail)}</span>
+      <div className="dream-summary-line"><span className={dreamStatusClass(detail)}>{running && <LoaderCircle className="dream-spin" size={13} aria-hidden="true" />}{dreamStatusText(detail)}</span>
         {triggerTag(detail.trigger)}<span>开始于 {timeText(detail.created_at)}</span>{detail.ended_at && <span>结束于 {timeText(detail.ended_at)}</span>}</div>
       <div className="dream-summary-line"><span>累计用量：{usageText(detail.usage)}</span><span className="dream-hint">每个 Agent 跑完才计入；运行中的用量可以在它的过程回看里看到。</span></div>
       {detail.instructions && <p className="dream-hint">整理方向：{detail.instructions}</p>}
@@ -171,11 +202,14 @@ function detailView(dream: DreamWorkspace, confirmArchive: boolean, setConfirmAr
     <section className="dream-section" aria-label="整理员">
       <div className="dream-section-heading"><h3><Bot size={15} aria-hidden="true" />整理员 · 只有一个</h3></div>
       <p className="dream-hint">所有分析员跑完后才开始。它拿到的是分析员们的总结，看不到会话原文；它没有删除工具，要删一页只能标记「已合并」，真正删除交给后面的代码检查。</p>
-      <div className="dream-agents">{agentCard(dream, ORGANIZER, '统一整理整个副本', detail.organizer)}</div>
+      <div className="dream-agents">{agentCard(dream, ORGANIZER, '统一整理整个副本', detail.organizer, undefined, organizerNote)}</div>
     </section>
     <section className="dream-section" aria-label="整理结果">
       <div className="dream-section-heading"><h3><CodeXml size={15} aria-hidden="true" />结果 · 代码检查后</h3>
         {detail.check?.page_count !== undefined && <span className="dream-hint">整理前 {detail.check.base_page_count} 页 → 整理后 {detail.check.page_count} 页</span>}</div>
+      {detail.status === 'completed' && detail.partial_reason && <div className="dream-warning dream-partial" role="status">
+        <TriangleAlert size={13} aria-hidden="true" /><div><p><strong>这次整理只完成了一部分</strong>：{detail.partial_reason}</p>
+          <p>分析员的结果和整理员已完成的部分仍然可以检查和切换；没整理完的地方（比如重复的页面）可能还在。</p></div></div>}
       {detail.archived_at ? <p className="memory-muted">这次整理已放弃，副本已删除，只保留下面的统计。</p> : null}
       {detail.check ? checkView(dream, detail.check, !detail.archived_at, onOpenMemoryPage)
         : <p className="memory-muted">{running ? '检查阶段完成后，这里会列出新增、修改、删除和合并的页面。' : '这次整理没有走到检查阶段，没有结果可看。'}</p>}

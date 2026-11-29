@@ -21,7 +21,7 @@ function panel(overrides = {}) {
   let cursor = 0
   const record = name => (...args) => { calls.push([name, ...args]) }
   const model = { open: true, mode: 'detail', active: null, candidates: null, picked: [], instructions: '', conflictId: '', history: null, showArchived: false,
-    dreamId: 'drm_1', detail: detail(), agent: '', steps: null, stepsState: 'idle', pageName: '', page: null, preview: null, error: '', notice: '', mutating: false,
+    dreamId: 'drm_1', detail: detail(), agent: '', preflight: null, preflightLoading: false, steps: null, stepsState: 'idle', pageName: '', page: null, preview: null, error: '', notice: '', mutating: false,
     ...Object.fromEntries(['openPanel', 'closePanel', 'showNew', 'showHistory', 'viewDream', 'togglePick', 'pickAll', 'setInstructions', 'start', 'setShowArchived',
       'openAgent', 'closeAgent', 'openPage', 'closePage', 'prepareApply', 'cancelApply', 'confirmApply', 'archive', 'cancel'].map(name => [name, record(name)])),
     ...overrides }
@@ -178,4 +178,107 @@ test('分析员名字和后端规则一致：跑完用记录里的名字，运�
   assert.deepEqual(Array.from(stageStates({ status: 'completed', stage: 'done', applied_at: null, archived_at: null })), ['done', 'done', 'done', 'done', 'current'])
   assert.deepEqual(Array.from(stageStates({ status: 'completed', stage: 'done', applied_at: 'x', archived_at: null })), ['done', 'done', 'done', 'done', 'done'])
   assert.deepEqual(Array.from(stageStates({ status: 'canceled', stage: 'analyze' })), ['done', 'failed', 'waiting', 'waiting', 'waiting'])
+})
+
+const candidates = [{ id: 's1', title: '注释语言', updated_at: '2026-11-27T10:00:00', message_count: 4, selected: true }]
+const preflight = (extra = {}) => ({ level: 'ok', messages: [], store: { pages: 21, bytes: 108883, tokens: 38000 },
+  limits: { warn_pages: 60, warn_bytes: 307200, max_tokens: 194000, context_tokens: 485000 }, sessions: { count: 6, tokens: 52000 }, estimate: { input_tokens: 930000 }, ...extra })
+const startPanel = extra => panel({ mode: 'new', candidates, picked: ['s1'], ...extra })
+const checkBox = view => textOf(view.find(node => node.props?.['aria-label'] === '发起前检查'))
+
+test('发起前检查：在整理方向之后、开始按钮之前，显示记忆库大小、上限和粗略的预估用量', () => {
+  const view = startPanel({ preflight: preflight() })
+  const order = view.all(node => node.props?.['aria-label'] === '整理方向' || node.props?.['aria-label'] === '发起前检查' || hasClass('dream-start-actions')(node))
+  assert.deepEqual(order.map(node => node.props['aria-label'] || 'start'), ['整理方向', '发起前检查', 'start'])
+  const text = checkBox(view)
+  assert.match(text, /21 页 · 106 KB · 约 3\.8 万 token/)
+  assert.match(text, /上限约 19\.4 万 token，已用 20%/)
+  assert.match(text, /约 93 万 输入 token/)
+  assert.match(text, /勾选的 6 个会话约 5\.2 万 token/)
+  assert.match(text, /粗略估计，实际可能相差数倍/)
+  assert.match(text, /超过 60 页或 300 KB 会提醒/)
+  assert.match(text, /约 48\.5 万 token/)
+  assert.doesNotMatch(text, /undefined|NaN/)
+  assert.equal(view.all(hasClass('dream-warning')).length, 0, 'ok 时不显示提醒')
+  assert.equal(view.button('开始整理').props.disabled, false)
+})
+
+test('发起前检查：warn 显示提醒仍可发起；blocked 禁用开始按钮并说明原因', () => {
+  let view = startPanel({ preflight: preflight({ level: 'warn', messages: ['记忆库已有 72 页，超过提醒线 60 页，整理会比较慢。'] }) })
+  const warning = view.find(hasClass('dream-warning'))
+  assert.equal(warning.props.role, 'status'); assert.ok(!warning.props.className.includes('blocked'))
+  assert.match(textOf(warning), /超过提醒线 60 页/)
+  assert.equal(view.button('开始整理').props.disabled, false, 'warn 仍可发起')
+  view.button('开始整理').props.onClick()
+  assert.deepEqual(view.calls.at(-1), ['start'])
+
+  view = startPanel({ preflight: preflight({ level: 'blocked', messages: ['记忆库约 25 万 token，超过上限约 19.4 万，不能发起整理。'] }) })
+  const blocked = view.find(hasClass('dream-warning'))
+  assert.equal(blocked.props.role, 'alert'); assert.ok(blocked.props.className.split(' ').includes('blocked'))
+  assert.match(textOf(blocked), /超过上限约 19\.4 万，不能发起整理/)
+  assert.equal(view.button('开始整理').props.disabled, true, 'blocked 时不能发起')
+  assert.match(textOf(view.find(hasClass('dream-start-actions'))), /记忆库太大，现在不能发起/)
+  assert.ok(view.find(hasClass('dream-preflight')).props.className.split(' ').includes('blocked'))
+  view = startPanel({ preflight: preflight({ level: 'blocked', messages: [] }) })
+  assert.match(textOf(view.find(hasClass('dream-warning'))), /超过了一次能整理的上限/, '后端没给原因时也说明')
+})
+
+test('发起前检查：还没回来显示正在检查，重新检查时保留旧结果，读不到时说明仍可发起', () => {
+  let view = startPanel({ preflightLoading: true })
+  assert.match(checkBox(view), /正在检查/)
+  assert.equal(view.button('开始整理').props.disabled, false)
+  view = startPanel({ preflight: preflight(), preflightLoading: true })
+  assert.match(checkBox(view), /正在重新检查/); assert.match(checkBox(view), /约 93 万 输入 token/)
+  view = startPanel()
+  assert.match(checkBox(view), /暂时无法预估.*仍然可以发起/)
+  assert.equal(view.button('开始整理').props.disabled, false, '预检失败不挡发起')
+  view = startPanel({ error: '记忆库太大（约 25 万 token），请先清理一些页面' })
+  assert.match(textOf(view.find(node => node.props?.role === 'alert')), /记忆库太大（约 25 万 token）/, '发起被拒绝时显示后端给的原因')
+})
+
+test('部分完成：状态写「部分完成，等你确认」，结果上方说明原因，仍然可以切换或放弃', () => {
+  const organizer = { status: 'incomplete', steps: 40, summary: '', error: null, changes: 6 }
+  const view = panel({ detail: detail({ status: 'completed', stage: 'done', check, partial_reason: '整理员达到 40 步上限，没有整理完', organizer }) })
+  const status = view.find(node => hasClass('dream-status')(node) && textOf(node).includes('部分完成'))
+  assert.equal(textOf(status), '部分完成，等你确认'); assert.ok(status.props.className.split(' ').includes('partial'))
+  const result = view.find(node => node.props?.['aria-label'] === '整理结果')
+  const notice = view.find(hasClass('dream-partial'))
+  assert.ok(collectNodes(result).includes(notice), '说明放在结果里、列表上方')
+  assert.match(textOf(notice), /这次整理只完成了一部分：整理员达到 40 步上限，没有整理完/)
+  assert.match(textOf(notice), /分析员的结果和整理员已完成的部分仍然可以检查和切换；没整理完的地方（比如重复的页面）可能还在/)
+  const card = view.find(node => hasClass('dream-agent')(node) && textOf(node).includes('统一整理整个副本'))
+  assert.ok(card.props.className.split(' ').includes('incomplete'))
+  assert.match(textOf(card), /没整理完/); assert.match(textOf(card), /步数用完了，没有整理完/)
+  assert.ok(view.button('切换到新库')); assert.ok(view.button('放弃这次整理'))
+
+  const failed = panel({ detail: detail({ status: 'completed', stage: 'done', check, partial_reason: '整理员运行失败：模型超时', organizer: { status: 'failed', steps: 3, summary: '', error: '模型超时' } }) })
+  assert.match(textOf(failed.find(node => hasClass('dream-agent')(node) && textOf(node).includes('统一整理整个副本'))), /中途出错，没有整理完/)
+  assert.ok(failed.button('切换到新库'))
+  const whole = panel({ detail: detail({ status: 'completed', stage: 'done', check, organizer: { status: 'done', steps: 9, summary: '整理好了', error: null } }) })
+  assert.equal(whole.all(hasClass('dream-partial')).length, 0); assert.equal(whole.all(hasClass('dream-agent-note')).length, 0)
+  assert.match(whole.text(), /已完成，等你确认/)
+})
+
+test('历史列表显示部分完成的原因；旧记录没有 partial_reason 时照旧显示', () => {
+  const item = (id, extra) => ({ ...detail({ id, status: 'completed', stage: 'done', ...extra }), session_count: 1 })
+  const old = item('drm_old'); delete old.partial_reason
+  const view = panel({ mode: 'history', history: [item('drm_a', { partial_reason: '整理员达到 40 步上限，没有整理完' }), old] })
+  const rows = view.all(hasClass('dream-history-item')).map(textOf)
+  assert.match(rows[0], /部分完成，等你确认/); assert.match(rows[0], /只完成了一部分：整理员达到 40 步上限，没有整理完/)
+  assert.match(rows[1], /已完成，等你确认/); assert.doesNotMatch(rows[1], /部分完成|undefined/)
+})
+
+test('文字：粗略数字、大小、状态和整理员「没整理完」的标签', () => {
+  const { roughText, bytesText, shareText, dreamStatusText, agentStatusLabels } = loadModule('src/features/memory/dream/dreamText.ts')
+  assert.deepEqual([930000, 194000, 38000, 52000, 485000, 1234567, 250000000, 8460, 640, 0, undefined].map(roughText),
+    ['93 万', '19.4 万', '3.8 万', '5.2 万', '48.5 万', '123 万', '2.5 亿', '8,500', '640', '0', '0'])
+  assert.deepEqual([108883, 307200, 5300, 900, 3 * 1024 * 1024 + 300000, 0].map(bytesText), ['106 KB', '300 KB', '5.2 KB', '900 字节', '3.3 MB', '0 字节'])
+  assert.equal(shareText(38000, 194000), '20%'); assert.equal(shareText(1, 0), null)
+  const base = { status: 'completed', applied_at: null, archived_at: null }
+  assert.equal(dreamStatusText({ ...base, partial_reason: '整理员没跑完' }), '部分完成，等你确认')
+  assert.equal(dreamStatusText({ ...base, partial_reason: null }), '已完成，等你确认')
+  assert.equal(dreamStatusText(base), '已完成，等你确认', '旧记录没有这个字段')
+  assert.equal(dreamStatusText({ ...base, partial_reason: '整理员没跑完', applied_at: 'x' }), '已切换到新库')
+  assert.equal(dreamStatusText({ ...base, partial_reason: '整理员没跑完', archived_at: 'x' }), '已放弃')
+  assert.equal(agentStatusLabels.incomplete, '没整理完')
 })
