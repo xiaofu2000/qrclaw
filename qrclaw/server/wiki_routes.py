@@ -32,6 +32,11 @@ class StartDreamRequest(BaseModel):
     instructions: str = Field(default="", max_length=4000)
 
 
+class PreflightDreamRequest(BaseModel):
+    """发起前预检；session_ids 省略或为 null 时用默认勾选的会话。"""
+    session_ids: list[str] | None = Field(default=None, max_length=100)
+
+
 class ApplyDreamRequest(BaseModel):
     """切换到新库；carry_over 表示带上整理期间原库的改动。"""
     carry_over: bool = True
@@ -134,9 +139,14 @@ def build_wiki_router(workspace) -> APIRouter:
         """候选会话及默认勾选。"""
         return {"items": dreams.candidates()}
 
+    @router.post("/dreams/preflight")
+    def dream_preflight(request: PreflightDreamRequest | None = None):
+        """发起前预检：记忆库大小、能否发起（ok / warn / blocked）、预估用量。"""
+        return dream_call(lambda: dreams.preflight(request.session_ids if request else None))
+
     @router.post("/dreams")
     def start_dream(request: StartDreamRequest):
-        """发起一次记忆整理，后台运行。"""
+        """发起一次记忆整理，后台运行；记忆库太大时返回 400。"""
         return dream_call(lambda: dreams.start(request.session_ids, request.instructions))
 
     @router.get("/dreams")

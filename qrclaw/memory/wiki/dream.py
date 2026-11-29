@@ -1,13 +1,13 @@
 """记忆整理（做梦）：代码编排的工作流 + 多个 Agent，参照 Claude 官方教程 "Dreaming with a dynamic workflow"。
 
-    代码：挑会话 → 复制记忆库 → 拼出每个会话的完整记录
+    代码：预检记忆库大小（太大直接拒绝发起，接近上限时提醒）→ 挑会话 → 复制记忆库 → 拼出每个会话的完整记录
     Agent：每个会话一个分析员（按组并行，组和组之间串行；各自只看自己那个会话）
-    Agent：一个整理员（合并重复、解决矛盾、修正链接）
+    Agent：一个整理员（合并重复、解决矛盾、修正链接）；它没跑完时保留分析员的成果，任务标为"部分完成"
     代码：检查页面、处理"已合并"标记、生成新旧对比
     你查看结果 → 切换（先自动存整库版本）/ 放弃
 
 全程只改 memory/.dreams/<id>/pages/ 里的副本，原记忆库不受影响。每次做梦一个目录：
-    dream.json      任务状态与进度
+    dream.json      任务状态与进度（partial_reason 非空表示整理员没跑完，只保留了分析员的成果）
     base/           开始时原记忆库的快照，用于对比和还原
     pages/          新库，Agent 在这里改
     transcripts/    每个会话拼好的完整记录（只读）
@@ -32,6 +32,7 @@ from qrclaw.memory.wiki.dream_agent import DreamCanceled, run_agent
 from qrclaw.memory.wiki.dream_prompts import ANALYZER_SYSTEM, ORGANIZER_SYSTEM, analyzer_task, organizer_task
 from qrclaw.memory.wiki.extraction.strategies import filter_memory_messages, message_version
 from qrclaw.memory.fileio import atomic_write, atomic_write_json
+from qrclaw.memory.token_utils import count_text_tokens
 from qrclaw.memory.wiki.page import WikiPage, wiki_links
 from qrclaw.tools import dream_tools
 from qrclaw.tools.registry import AgentType
@@ -42,13 +43,41 @@ AGENT_NAME = re.compile(r"^(analyzer-\d{2}|organizer)$")
 ACTIVE = ("pending", "running")
 # 谁发起的这次整理：界面手动、每天定时、在对话里让主 Agent 发起。
 TRIGGERS = ("manual", "schedule", "chat")
-# Agent 运行结果 → 任务里记录的状态：步数用完也算跑完，其余异常都算失败。
+# 分析员运行结果 → 任务里记录的状态：步数用完也算跑完，其余异常都算失败。
 RUN_STATUS = {"done": "done", "max_steps": "done", "canceled": "canceled"}
+# 整理员运行结果 → 任务里记录的状态：步数用完记为"没整理完"，任务仍照常检查、可以切换。
+ORGANIZER_STATUS = {"done": "done", "max_steps": "incomplete", "canceled": "canceled"}
+
+# 预估用量的系数，来自 2026-11-28 一次真实运行（6 个会话、约 110 KB 的库）：
+# 分析员最终上下文约为会话记录加 8 千 token，总输入约为最终上下文的 6 倍；整理员读完全库约 4 万 token，
+# 按「全库 × 1.2 + 3 千」算它的最终上下文、总输入再乘 8。总输入是最终上下文的好几倍，因为每一步都会重发之前的全部上下文。
+# 只是量级估计，实际可能相差数倍。
+ANALYZER_OVERHEAD_TOKENS = 8000
+ANALYZER_RESEND_FACTOR = 6
+ORGANIZER_STORE_FACTOR = 1.2
+ORGANIZER_OVERHEAD_TOKENS = 3000
+ORGANIZER_RESEND_FACTOR = 8
+
+
+class DreamTooLarge(ValueError):
+    """记忆库太大，整理员读不完，拒绝发起。"""
 
 
 def _same_content(a: WikiPage, b: WikiPage) -> bool:
     """正文、摘要、标签、关联都一样，就算没改。"""
     return (a.content, a.description, a.tags, a.related) == (b.content, b.description, b.tags, b.related)
+
+
+def _readable(number: int | float) -> str:
+    """好读的数字：一万以上写成「3.8 万」，以下原样。"""
+    if number < 10000:
+        return str(int(number))
+    return f"{number / 10000:.1f}".rstrip("0").rstrip(".") + " 万"
+
+
+def _kb(size: int) -> str:
+    """字节数写成 KB，至少 1 KB。"""
+    return f"{max(1, round(size / 1024))} KB"
 
 
 class WikiDreams:
@@ -84,6 +113,7 @@ class WikiDreams:
             raise FileNotFoundError("没有这次记忆整理")
         dream = json.loads(path.read_text(encoding="utf-8"))
         dream.setdefault("trigger", "manual")  # 旧版本的记录没有这个字段，都是手动发起的
+        dream.setdefault("partial_reason", None)  # 旧版本的记录没有这个字段，整理员没跑完的任务当时都算失败
         return dream
 
     def _save(self, dream: dict) -> None:
@@ -113,7 +143,7 @@ class WikiDreams:
             if dream.get("archived_at") and not include_archived:
                 continue
             result.append({key: dream.get(key) for key in ("id", "status", "stage", "instructions", "created_at", "ended_at",
-                                                           "applied_at", "archived_at", "usage", "error")}
+                                                           "applied_at", "archived_at", "usage", "error", "partial_reason")}
                           | {"session_count": len(dream.get("sessions", [])), "check": dream.get("check"),
                              "trigger": dream.get("trigger") or "manual"})
         return sorted(result, key=lambda item: item["created_at"], reverse=True)
@@ -159,16 +189,76 @@ class WikiDreams:
                 item["selected"] = picked <= self.settings.dream_max_sessions
         return items
 
+    # ── 预检 ──────────────────────────────────────────────────────────────────
+
+    def _store_size(self) -> dict:
+        """原记忆库的大小；统计范围和 _prepare 复制到副本的一致：没被标记删除、能解析的页面。"""
+        with self.memory._lock:
+            deleted = self.memory.provenance.read()["deleted_pages"]
+            texts = [path.read_bytes() for path in sorted(self.memory.pages_dir.glob("*.md"))
+                     if path.stem not in deleted and self.memory.get_page(path.stem) is not None]
+        return {"pages": len(texts), "bytes": sum(len(text) for text in texts),
+                "tokens": sum(count_text_tokens(text.decode("utf-8", errors="replace")) for text in texts)}
+
+    @staticmethod
+    def _limits() -> dict:
+        """提醒线与上限；模型上下文上限每次现读，配置会热更新。"""
+        from qrclaw.config import settings
+        context, memory = settings.llm.max_tokens, settings.memory
+        return {"warn_pages": memory.dream_warn_pages, "warn_bytes": memory.dream_warn_bytes,
+                "max_tokens": int(context * memory.dream_max_context_ratio), "context_tokens": context}
+
+    @staticmethod
+    def _judge(store: dict, limits: dict) -> tuple[str, list[str]]:
+        """按记忆库大小判断：(ok | warn | blocked, 每条一句的说明)。"""
+        if store["tokens"] > limits["max_tokens"]:
+            return "blocked", [f"记忆库太大：约 {_readable(store['tokens'])} token，超过了上限（约 {_readable(limits['max_tokens'])} token），"
+                               "整理员读不完。请先清理或合并不需要的页面，或把一部分内容拆到别的工作空间后再整理。"]
+        tail = "这次整理可能整理不完，用量也会比较高，但仍然可以发起。"
+        messages = []
+        if store["pages"] > limits["warn_pages"]:
+            messages.append(f"记忆库有 {store['pages']} 个页面，超过了提醒线（{limits['warn_pages']} 个），{tail}")
+        if store["bytes"] > limits["warn_bytes"]:
+            messages.append(f"记忆库共约 {_kb(store['bytes'])}，超过了提醒线（{_kb(limits['warn_bytes'])}），{tail}")
+        return ("warn" if messages else "ok"), messages
+
+    def preflight(self, session_ids: list[str] | None = None) -> dict:
+        """发起前预检：记忆库大小与能否发起、所选会话的大小、这次大约要用多少输入 token。
+
+        session_ids 为 None 时取默认勾选的会话；空列表也可以（只看记忆库）。
+        """
+        candidates = {item["id"]: item for item in self.candidates()}
+        if session_ids is None:
+            session_ids = [item_id for item_id, item in candidates.items() if item["selected"]]
+        session_ids = list(dict.fromkeys(session_ids))
+        unknown = [item for item in session_ids if item not in candidates]
+        if unknown:
+            raise ValueError(f"找不到会话：{', '.join(unknown)}")
+        store, limits = self._store_size(), self._limits()
+        level, messages = self._judge(store, limits)
+        session_tokens = [count_text_tokens(self.transcript(item, candidates[item]["title"])[0]) for item in session_ids]
+        analyzers = sum((tokens + ANALYZER_OVERHEAD_TOKENS) * ANALYZER_RESEND_FACTOR for tokens in session_tokens)
+        organizer = (store["tokens"] * ORGANIZER_STORE_FACTOR + ORGANIZER_OVERHEAD_TOKENS) * ORGANIZER_RESEND_FACTOR
+        return {"level": level, "messages": messages, "store": store, "limits": limits,
+                "sessions": {"count": len(session_ids), "tokens": sum(session_tokens)},
+                "estimate": {"input_tokens": int(analyzers + organizer)}}
+
     # ── 发起 ──────────────────────────────────────────────────────────────────
 
     def start(self, session_ids: list[str] | None = None, instructions: str = "", *, background: bool = True,
               trigger: str = "manual") -> dict:
-        """发起一次记忆整理；同一工作空间同时只能有一次在跑。trigger 记下是谁发起的（见 TRIGGERS）。"""
+        """发起一次记忆整理；同一工作空间同时只能有一次在跑，记忆库太大时拒绝（DreamTooLarge）。
+
+        trigger 记下是谁发起的（见 TRIGGERS）。
+        """
         if trigger not in TRIGGERS:
             raise ValueError(f"未知的发起方式：{trigger}")
         with self._lock:
             if self.active():
                 raise RuntimeError("已有一次记忆整理正在进行")
+            level, messages = self._judge(self._store_size(), self._limits())
+            if level == "blocked":
+                raise DreamTooLarge(messages[0])
             candidates = {item["id"]: item for item in self.candidates()}
             if session_ids is None:
                 session_ids = [item_id for item_id, item in candidates.items() if item["selected"]]
@@ -188,7 +278,7 @@ class WikiDreams:
                      "sessions": [{"id": item, "title": candidates[item]["title"], "status": "pending", "steps": 0,
                                    "summary": "", "error": None} for item in session_ids],
                      "organizer": {"status": "pending", "steps": 0, "summary": "", "error": None},
-                     "check": None, "usage": {"input_tokens": 0, "output_tokens": 0}, "error": None,
+                     "check": None, "usage": {"input_tokens": 0, "output_tokens": 0}, "error": None, "partial_reason": None,
                      "created_at": datetime.now().isoformat(), "ended_at": None, "applied_at": None, "archived_at": None}
             self._save(dream)
         if background:
@@ -216,7 +306,10 @@ class WikiDreams:
     # ── 运行 ──────────────────────────────────────────────────────────────────
 
     def run(self, dream_id: str) -> dict:
-        """同步跑完一次记忆整理（后台线程调用；测试可以直接调用）。"""
+        """同步跑完一次记忆整理（后台线程调用；测试可以直接调用）。
+
+        整理员没跑完但分析员有成果时照常检查并完成，partial_reason 记下原因，结果一样可以切换。
+        """
         lock = FileLock(str(self.memory.memory_dir / ".wiki-dream.lock"))
         try:
             lock.acquire(timeout=0)
@@ -292,12 +385,14 @@ class WikiDreams:
         lines += [f"[{'用户' if role == 'user' else '助手'}] {body}\n" for role, body in entries]
         return "\n".join(lines), len(entries)
 
-    def _run_one(self, dream_id: str, *, role: str, name: str, system_prompt: str, task: str, transcript: Path | None, on_step):
+    def _run_one(self, dream_id: str, *, role: str, name: str, system_prompt: str, task: str, transcript: Path | None, on_step,
+                 max_steps: int | None = None):
+        """跑一个 Agent；max_steps 不传就用配置里的步数上限。"""
         directory = self._dir(dream_id)
         context = dream_tools.DreamToolContext(pages_dir=directory / "pages", transcript=transcript,
                                                page_max_bytes=self.settings.dream_page_max_bytes, lock=self._page_lock)
         return run_agent(llm=self._llm(), role=role, system_prompt=system_prompt, task=task, context=context,
-                         max_steps=self.settings.dream_max_steps, record_path=directory / "steps" / f"{name}.json",
+                         max_steps=max_steps or self.settings.dream_max_steps, record_path=directory / "steps" / f"{name}.json",
                          should_cancel=lambda: self._should_cancel(dream_id), on_step=on_step)
 
     def _add_usage(self, dream: dict, usage: dict) -> None:
@@ -348,24 +443,33 @@ class WikiDreams:
         self._edit(dream_id, lambda dream: dream["sessions"][index].update(changes))
 
     def _organize(self, dream_id: str, summaries: list[str]) -> None:
-        """一个整理员统一整理；它失败了整次记忆整理就失败（副本保留可查看）。"""
+        """一个整理员统一整理。它没跑完时保留分析员的成果，在 partial_reason 记下原因，任务照常往下走：
+
+        步数用完 → 整理员记为 incomplete；出错 → 记为 failed，但分析员一处都没改时没有成果可保留，整次失败。
+        """
         dream = self.get(dream_id)
         self._update(dream_id, organizer=dict(dream["organizer"], status="running"))
+        max_steps = self.settings.dream_max_steps
 
         def on_step(run):
             self._edit(dream_id, lambda current: current["organizer"].update(steps=run.steps))
         run = self._run_one(dream_id, role=AgentType.DREAM_ORGANIZER, name="organizer", system_prompt=ORGANIZER_SYSTEM,
-                            task=organizer_task(dream["deleted_pages"], summaries, dream["instructions"]), transcript=None, on_step=on_step)
-        status = RUN_STATUS.get(run.status, "failed")
+                            task=organizer_task(dream["deleted_pages"], summaries, dream["instructions"]), transcript=None,
+                            on_step=on_step, max_steps=max_steps)
+        status = ORGANIZER_STATUS.get(run.status, "failed")
 
         def finish(current: dict) -> None:
             current["organizer"] = {"status": status, "steps": run.steps, "summary": run.summary, "error": run.error,
                                     "changes": len(run.changes)}
             self._add_usage(current, run.usage)
-        self._edit(dream_id, finish)
+            if status == "incomplete":
+                current["partial_reason"] = f"整理员达到 {max_steps} 步上限，没有整理完"
+            elif status == "failed" and sum(item.get("changes") or 0 for item in current["sessions"]) > 0:
+                current["partial_reason"] = f"整理员运行失败：{run.error}"
+        current = self._edit(dream_id, finish)
         if run.status == "canceled":
             raise DreamCanceled()
-        if status == "failed":
+        if status == "failed" and not current.get("partial_reason"):
             raise RuntimeError(f"整理员运行失败：{run.error}")
 
     # ── 检查 ──────────────────────────────────────────────────────────────────

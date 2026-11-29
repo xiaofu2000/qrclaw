@@ -159,3 +159,20 @@ def test_set_config_never_mutates_default_config(temp_dir, monkeypatch):
     config_manager.set_config("llm.max_tokens", 1)
     assert config_manager.DEFAULT_CONFIG == defaults
     assert config_manager.get("llm.max_tokens") == 1
+
+
+def test_dream_preflight_limits_defaults_env_and_validation():
+    """记忆整理预检的提醒线和上限比例：默认值、环境变量覆盖、取值范围。"""
+    default = load_settings({}, env={}).memory
+    assert (default.dream_warn_pages, default.dream_warn_bytes, default.dream_max_context_ratio) == (60, 307200, 0.4)
+    assert {key: config_manager.DEFAULT_CONFIG["memory"][key]
+            for key in ("dream_warn_pages", "dream_warn_bytes", "dream_max_context_ratio")} == {
+        "dream_warn_pages": 60, "dream_warn_bytes": 307200, "dream_max_context_ratio": 0.4}
+    from_env = load_settings({}, env={"MEMORY_DREAM_WARN_PAGES": "10", "MEMORY_DREAM_WARN_BYTES": "2048",
+                                      "MEMORY_DREAM_MAX_CONTEXT_RATIO": "0.25"}).memory
+    assert (from_env.dream_warn_pages, from_env.dream_warn_bytes, from_env.dream_max_context_ratio) == (10, 2048, 0.25)
+    assert load_settings({"memory": {"dream_max_context_ratio": 1}}, env={}).memory.dream_max_context_ratio == 1
+    for bad in ({"dream_warn_pages": 0}, {"dream_warn_bytes": 0}, {"dream_max_context_ratio": 0},
+                {"dream_max_context_ratio": 1.5}, {"dream_max_context_ratio": float("nan")}):
+        with pytest.raises(ValueError):
+            load_settings({"memory": bad}, env={})

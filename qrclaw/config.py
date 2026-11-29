@@ -118,6 +118,11 @@ class MemorySettings(_Section):
     dream_parallel: int = Field(default=20, gt=0, le=64)
     dream_max_steps: int = Field(default=40, gt=0)
     dream_page_max_bytes: int = Field(default=102400, gt=0)
+    # 发起前预检：记忆库页面数或总字节数超过提醒线就提醒（仍可发起）；
+    # 预估 token 数超过「llm.max_tokens × dream_max_context_ratio」就拒绝发起，整理员读不完整个库。
+    dream_warn_pages: int = Field(default=60, gt=0)
+    dream_warn_bytes: int = Field(default=307200, gt=0)
+    dream_max_context_ratio: float = Field(default=0.4, gt=0, le=1, allow_inf_nan=False)
     # 定时整理记忆：默认开启，每天到这个本地时间（HH:MM）自动发起一次做梦，结果仍需用户在界面上确认才生效。
     # 开启时还有超时兜底：距上次发起整理超过 48 小时就不等设定时刻直接发起（见 server/scheduler.py 的 DREAM_OVERDUE）。
     dream_schedule_enabled: bool = True
