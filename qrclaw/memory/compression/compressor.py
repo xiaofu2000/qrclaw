@@ -6,11 +6,11 @@
 - 保留窗口：从最新消息往前选，只限制 tokens（不限制条数）
 - 递归摘要：检测旧摘要，有则合并一起压缩，保证信息不丢失
 
-Token 计算：使用 tiktoken 精确计算，支持 GPT-4o 等模型
+Token 计算：使用 litellm token_counter，按当前模型选择分词器
 """
 from collections import deque
 from filelock import FileLock
-from qrclaw.memory.token_utils import count_text_tokens
+from qrclaw.memory.token_utils import count_messages_tokens, count_text_tokens
 from qrclaw.config import (
     COMPRESS_SUMMARY_TARGET_TOKENS, COMPRESS_RECENT_MAX_TOKENS,
     COMPRESS_TARGET_MIN_RATIO, COMPRESS_TARGET_MAX_RATIO,
@@ -23,13 +23,11 @@ logger = get_logger("qrclaw.memory.compressor")
 
 def count_tokens(messages: list[dict]) -> int:
     """计算消息列表的 token 数（基于 litellm token_counter）"""
-    from qrclaw.memory.token_utils import count_messages_tokens
     return count_messages_tokens(messages)
 
 
 def _msg_token_count(msg: dict) -> int:
     """计算单条消息的 token 数"""
-    from qrclaw.memory.token_utils import count_messages_tokens
     return count_messages_tokens([msg])
 
 
@@ -48,6 +46,18 @@ SUMMARIZE_PROMPT = """请把下面的对话内容整理成结构化摘要，要�
 对话内容：
 {history}
 """
+
+
+def _summary_text(msg: dict) -> str:
+    """交给摘要模型的单条消息文字：附件只写 [附件: 文件名]，不放图片或文件内容。"""
+    from qrclaw.attachments import attachment_note
+    content = msg.get("content", "")
+    if isinstance(content, list):
+        # 兼容外部写入的 content parts：只保留文字部分。
+        content = "\n".join(str(part.get("text") or "") for part in content
+                            if isinstance(part, dict) and part.get("type") == "text")
+    note = attachment_note(msg.get("attachments") or [])
+    return f"{content} {note}".strip() if note else str(content)
 
 
 def _pick_recent(messages: list[dict], max_tokens: int = None) -> tuple[list[dict], list[dict]]:
@@ -107,7 +117,7 @@ def summarize(session) -> bool:
         logger.warning("没有旧消息可压缩，跳过")
         return False
 
-    from qrclaw.agent import get_extractor, is_sub_agent
+    from qrclaw.run_context import get_extractor, is_sub_agent
     extractor = get_extractor()
     if (not is_sub_agent() and extractor is not None and extractor.session is not None
             and extractor.session._path == session._path):
@@ -123,9 +133,9 @@ def summarize(session) -> bool:
         logger.info("检测到旧摘要，合并进行递归压缩")
 
     history_text = "\n\n".join(
-        f"[{msg.get('role', 'unknown')}]: {msg.get('content', '')}"
+        f"[{msg.get('role', 'unknown')}]: {_summary_text(msg)}"
         for msg in old
-        if msg.get("content")
+        if msg.get("content") or msg.get("attachments")
     )
 
     try:

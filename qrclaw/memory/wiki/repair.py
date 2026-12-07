@@ -180,7 +180,8 @@ class WikiRepairWorker:
                     if not self.memory.provenance.current([s["id"] for s in sources]):
                         continue
                     saved = self.memory.save_page(name, content, description, tags, related, expected_page=page,
-                        source_ids=[s["id"] for s in sources], status=status, batch_id=f"repair:{job_id}")
+                        source_ids=[s["id"] for s in sources], status=status, batch_id=f"repair:{job_id}",
+                        actor="repair", detail=f"按有效来源重建（任务 {job_id}）")
                     current_job.update(status="completed", error="", finished_at=time.time())
                     current_job["records"] = (current_job.get("records", []) + [{"status": "completed", "at": time.time(),
                         "revision": saved.revision, "source_ids": saved.source_ids}])[-50:]

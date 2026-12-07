@@ -36,14 +36,6 @@ class WikiQueryResult:
     # 注入后的上下文字符串，可直接拼接到 prompt 中
     injected_context: str
 
-    @property
-    def is_empty(self) -> bool:
-        return len(self.pages) == 0
-
-    @property
-    def page_count(self) -> int:
-        return len(self.pages)
-
     def __str__(self) -> str:
         return self.injected_context
 
@@ -113,7 +105,7 @@ class WikiQueryNode:
             if self.memory_dir:
                 self._wiki = WikiMemory.for_workspace(self.memory_dir)
             else:
-                from qrclaw.agent import get_workspace
+                from qrclaw.run_context import get_workspace
                 from qrclaw.workspace import Workspace
 
                 workspace = get_workspace() or Workspace("default")
@@ -160,9 +152,9 @@ class WikiQueryNode:
         logger.info(f"WikiQueryNode: LLM 选中 {len(selected)} 个页面: {[p.name for p in selected]}")
 
         # 第二步：构建页面详情列表（已包含正文）
+        from qrclaw.tools.wiki_tools import read_wiki_content
         pages_detail: list[dict] = []
         for page in selected:
-            from qrclaw.tools.wiki_tools import read_wiki_content
             readable = read_wiki_content(self.wiki, page.name)
             if "error" in readable or readable.get("duplicate"):
                 continue

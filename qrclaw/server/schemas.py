@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+MODEL_ID = "qrclaw-agent"
 
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant", "tool"] | str
@@ -11,13 +12,14 @@ class ChatMessage(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str = "qrclaw-agent"
+    model: str = MODEL_ID
     session_id: str | None = None
     messages: list[ChatMessage] = Field(default_factory=list)
     stream: bool = False
     temperature: float | None = None
     edit_message_id: str | None = Field(default=None, min_length=1)
     plan_enabled: bool | None = Field(default=None, description="是否允许自动规划，省略时使用项目配置")
+    attachment_ids: list[str] | None = Field(default=None, description="本条用户消息附带的附件 ID，须先上传到同一会话")
 
 
 class SessionSummary(BaseModel):

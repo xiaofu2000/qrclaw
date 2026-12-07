@@ -19,9 +19,10 @@ from qrclaw.memory.context.session import Session
 from qrclaw.memory.context.session import SessionEvent
 from qrclaw.memory.context.runtime.manager import get_context_manager
 from qrclaw.llm_service import LLMService, get_llm_service
+from qrclaw import trace
 from qrclaw.workspace import Workspace
 from qrclaw.logger import get_logger
-from qrclaw.graph.nodes.message_codec import assistant_response_to_message, tool_result_to_message
+from qrclaw.memory.context.message_codec import assistant_response_to_message, tool_result_to_message
 from qrclaw.graph.nodes.tool_runner import ToolRunner
 
 logger = get_logger("qrclaw.graph.nodes.react_loop")
@@ -42,7 +43,7 @@ def run_react_loop(
     on_delta: Optional[Callable[[str], None]] = None,
 ) -> str:
     """
-    通用 ReAct 循环核心，供 ReactLoopNode 和 MemoryExtractionNode 等复用。
+    通用 ReAct 循环核心，供 ReactLoopNode 使用。
 
     Args:
         messages: 初始消息列表（system + 任务描述）
@@ -73,7 +74,8 @@ def run_react_loop(
                 chat_kwargs = {"tools": tools}
                 if on_delta is not None:
                     chat_kwargs["on_delta"] = on_delta
-                response = llm.chat(messages, **chat_kwargs)
+                with trace.caller("react", f"ReAct 第 {iteration + 1} 步"):
+                    response = llm.chat(messages, **chat_kwargs)
             except TaskCancelledError:
                 logger.info("LLM 调用已由用户停止")
                 raise
@@ -257,13 +259,6 @@ class ReactLoopNode:
     ) -> str:
         """执行当前会话的 ReAct 循环，可选地转发正文片段。"""
         ctx = get_context_manager()
-
-        # 仅主 agent 启用记忆提取
-        memory_integration = self._get_memory_integration(workspace, session) if not is_sub_agent else None
-        if memory_integration:
-            from qrclaw.agent import register_extractor
-            register_extractor(memory_integration.extractor)
-
         tools = get_schemas_for_sub_agent() if is_sub_agent else get_schemas()
         tool_runner = ToolRunner(console=console, auto_confirm=auto_confirm)
 

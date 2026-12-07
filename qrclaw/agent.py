@@ -1,14 +1,14 @@
 """
-agent.py —— agent 入口 + 工具函数
+agent.py —— agent 入口
 
 只负责：
-- thread_local 状态管理（session、workspace、agent 深度）
 - run()：对外接口，委托给 GraphRunner
 - run_sub_agent()：启动子 agent
+- 主会话记忆提取任务的对外入口（服务端通过这里访问，不直接碰图节点内部）
+
+当前线程的会话、工作空间等运行上下文在 qrclaw.run_context；
+MCP 常驻连接的生命周期在 qrclaw.mcp_integration.runtime。
 """
-import asyncio
-import atexit
-import json
 from typing import Callable
 from rich.console import Console
 from qrclaw.cancellation import (
@@ -19,296 +19,43 @@ from qrclaw.cancellation import (
     register_sub_agent_token,
     unregister_sub_agent_token,
 )
-from qrclaw.providers.base import LLMResponse
 from qrclaw.memory.context.session import Session, status_event
+from qrclaw.mcp_integration.runtime import init_mcp
+from qrclaw.run_context import (
+    get_agent_depth,
+    get_session,
+    get_workspace,
+    is_sub_agent,
+    register_extractor,
+    set_agent_depth,
+    set_session,
+    set_workspace,
+)
 from qrclaw.workspace import Workspace
 from qrclaw.logger import get_logger
 
 logger = get_logger("qrclaw.agent")
 
 
-# ── thread_local 状态（多线程子 agent 隔离） ──────────────────────────
-import threading
-_thread_local = threading.local()
-
-def set_session(session: Session):
-    _thread_local.session = session
-
-def get_session() -> Session | None:
-    return getattr(_thread_local, "session", None)
-
-def set_workspace(workspace: Workspace):
-    _thread_local.workspace = workspace
-
-def get_workspace() -> Workspace | None:
-    return getattr(_thread_local, "workspace", None)
-
-def set_agent_depth(depth: int):
-    _thread_local.agent_depth = depth
-
-def get_agent_depth() -> int:
-    return getattr(_thread_local, "agent_depth", 0)
-
-def is_sub_agent() -> bool:
-    return get_agent_depth() > 0
-
-def get_agent_id() -> str | None:
-    ws = get_workspace()
-    return ws.agent_id if ws else None
-
-
-# ── 当前线程的 Extractor ──────────────────────────────────────────────
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from qrclaw.graph.nodes.memory_extraction import MemoryExtractionNode
-
-def register_extractor(extractor: "MemoryExtractionNode") -> None:
-    """注册当前线程的记忆节点，供工具层调用。"""
-    _thread_local.extractor = extractor
-
-def get_extractor() -> "MemoryExtractionNode | None":
-    """工具层获取当前 extractor"""
-    return getattr(_thread_local, "extractor", None)
-
-
-# ── 工具函数 ─────────────────────────────────────────────────────────
-
-def _dump_assistant_msg(response: LLMResponse) -> dict:
-    """把 LLMResponse 转成可存入 session 的 assistant 消息 dict"""
-    msg: dict = {"role": "assistant", "content": response.content or ""}
-    if response.reasoning_content:
-        msg["reasoning_content"] = response.reasoning_content
-    if response.tool_calls:
-        tc_list = []
-        for tc in response.tool_calls:
-            entry = {
-                "id": tc.id,
-                "type": "function",
-                "function": {"name": tc.name, "arguments": tc.arguments},
-            }
-            if tc.thought_signature:
-                entry["__thought_signature__"] = tc.thought_signature
-            tc_list.append(entry)
-        msg["tool_calls"] = tc_list
-    return msg
-
-
 from qrclaw.graph.runner import GraphRunner
 _runner = GraphRunner()
 
 
-# ── MCP 全局状态 ──────────────────────────────────────────────────────
-# 连接在进程内常驻：第一次主 agent 运行时建立，进程退出时关闭。
-# 每轮重连会让有状态的服务（如已打开的二进制、索引）丢失状态，也会拖慢每条消息。
-_mcp_manager = None
-_mcp_loop = None
-_mcp_stop = None
-_mcp_thread = None
-_mcp_lock = threading.Lock()
-_mcp_failed = False  # 启动失败后本进程不再重试，避免每条消息都等待超时
-_mcp_last_error: str | None = None
-_mcp_atexit_registered = False
+# ── 主会话记忆提取任务（供服务端调用） ────────────────────────────────
+
+def get_memory_integration(workspace: Workspace, session: Session):
+    """取得（必要时创建）该会话的记忆提取集成对象。"""
+    return _runner.react_loop._get_memory_integration(workspace, session)
 
 
-# ── 对外接口 ──────────────────────────────────────────────────────────
-
-# ── MCP 初始化/清理辅助函数 ──────────────────────────────────────────
-
-def _init_mcp() -> bool:
-    """确保 MCP 已连接并注册工具；已连接时直接复用，不重复启动服务。
-
-    Returns:
-        True 表示当前有可用的常驻 MCP 连接。
-    """
-    from qrclaw import config
-    if not config.MCP_ENABLED or not config.MCP_SERVERS:
-        return False
-    with _mcp_lock:
-        if _mcp_thread is not None and _mcp_thread.is_alive():
-            return True
-        if _mcp_failed:
-            return False
-        return _start_mcp(config.MCP_SERVERS)
+def resume_memory_extractions(workspace: Workspace) -> None:
+    """服务启动时恢复已有主会话的待处理正文和闲置计时。"""
+    _runner.react_loop.resume_memory_extractions(workspace)
 
 
-def _start_mcp(servers: list) -> bool:
-    """在后台线程的事件循环里连接全部服务，连接保持到 _cleanup_mcp。调用方持有 _mcp_lock。"""
-    global _mcp_manager, _mcp_loop, _mcp_stop, _mcp_thread, _mcp_failed, _mcp_last_error, _mcp_atexit_registered
-
-    try:
-        from concurrent.futures import Future
-        from qrclaw.mcp_integration import MCPManager, register_mcp_tools
-        from qrclaw.mcp_integration.bridge import unregister_mcp_tools
-
-        manager = MCPManager()
-        loop = asyncio.new_event_loop()
-        stop = asyncio.Event()
-        ready = Future()
-
-        async def lifecycle():
-            try:
-                await manager.connect_all(servers)
-                registered = await register_mcp_tools(manager)
-                ready.set_result(registered)
-                await stop.wait()
-            except BaseException as exc:
-                if not ready.done():
-                    ready.set_exception(exc)
-                else:
-                    logger.error("MCP 运行失败: %s", exc, exc_info=True)
-            finally:
-                await unregister_mcp_tools()
-                await manager.disconnect_all()
-
-        def worker():
-            asyncio.set_event_loop(loop)
-            try:
-                loop.run_until_complete(lifecycle())
-            finally:
-                loop.close()
-
-        thread = threading.Thread(target=worker, name="mcp-runtime", daemon=True)
-        thread.start()
-        try:
-            registered = ready.result(timeout=60)
-        except Exception:
-            loop.call_soon_threadsafe(stop.set)
-            thread.join(timeout=30)
-            raise
-
-        _mcp_manager, _mcp_loop, _mcp_stop, _mcp_thread = manager, loop, stop, thread
-        _mcp_last_error = None
-        if not _mcp_atexit_registered:
-            # 解释器退出时守护线程会被直接终止，先关闭连接，stdio 子进程才不会遗留。
-            atexit.register(_cleanup_mcp)
-            _mcp_atexit_registered = True
-        logger.info("MCP 初始化完成，连接常驻，已注册 %d 个工具: %s", len(registered), registered)
-        return True
-    except Exception as e:
-        _mcp_failed = True
-        _mcp_last_error = str(e) or type(e).__name__
-        logger.error("MCP 初始化失败，本进程不再重试（重启后重新连接）: %s", e, exc_info=True)
-        return False
-
-
-def _cleanup_mcp():
-    """关闭常驻 MCP 连接并注销工具；服务退出或进程结束时调用，之后可重新初始化。"""
-    global _mcp_manager, _mcp_loop, _mcp_stop, _mcp_thread, _mcp_failed, _mcp_last_error
-
-    with _mcp_lock:
-        _mcp_failed = False
-        _mcp_last_error = None
-        if _mcp_thread is None:
-            return
-        try:
-            _mcp_loop.call_soon_threadsafe(_mcp_stop.set)
-            _mcp_thread.join(timeout=30)
-            if _mcp_thread.is_alive():
-                logger.warning("MCP 清理超时，后台线程仍在运行")
-                return
-            logger.info("MCP 连接已关闭，工具已注销")
-        except Exception as e:
-            logger.warning("MCP 清理时出错: %s", e)
-        finally:
-            if not _mcp_thread.is_alive():
-                _mcp_manager = _mcp_loop = _mcp_stop = _mcp_thread = None
-
-
-def get_mcp_status() -> dict:
-    """获取当前 MCP 服务与工具目录的连接状态快照（不主动阻塞启动连接）。"""
-    from qrclaw import config
-
-    servers_cfg = list(config.MCP_SERVERS or [])
-    active = bool(config.MCP_ENABLED and servers_cfg)
-    configured_enabled = config.settings.mcp.enabled
-
-    with _mcp_lock:
-        alive = _mcp_thread is not None and _mcp_thread.is_alive() and _mcp_manager is not None
-        if alive:
-            snapshot = _mcp_manager.get_status_snapshot()
-            total_tools = len(_mcp_manager.tool_names)
-            connected_count = sum(1 for item in snapshot if item["status"] == "connected")
-            failed_count = sum(1 for item in snapshot if item["status"] == "failed")
-            if connected_count > 0:
-                overall = "connected"
-            elif failed_count > 0:
-                overall = "failed"
-            else:
-                overall = "disabled"
-            return {
-                "enabled": active,
-                "configured_enabled": configured_enabled,
-                "status": overall,
-                "error": None if connected_count > 0 else next((s["error"] for s in snapshot if s.get("error")), None),
-                "total_servers": len(snapshot),
-                "connected_servers": connected_count,
-                "total_tools": total_tools,
-                "servers": snapshot,
-            }
-
-        failed = _mcp_failed
-        last_error = _mcp_last_error
-
-    if not active:
-        server_items = [
-            {
-                "label": cfg.get("label", f"server-{idx}"),
-                "transport": str(cfg.get("transport", "stdio")).lower(),
-                "status": "disabled",
-                "error": None,
-                "description": str(cfg.get("description") or "").strip(),
-                "tool_count": 0,
-                "tools": [],
-            }
-            for idx, cfg in enumerate(servers_cfg)
-        ]
-        return {
-            "enabled": False,
-            "configured_enabled": configured_enabled,
-            "status": "disabled",
-            "error": None,
-            "total_servers": len(server_items),
-            "connected_servers": 0,
-            "total_tools": 0,
-            "servers": server_items,
-        }
-
-    item_status = "failed" if failed else "not_connected"
-    server_items = [
-        {
-            "label": cfg.get("label", f"server-{idx}"),
-            "transport": str(cfg.get("transport", "stdio")).lower(),
-            "status": "disabled" if cfg.get("enabled") is False else item_status,
-            "error": last_error if failed and cfg.get("enabled") is not False else None,
-            "description": str(cfg.get("description") or "").strip(),
-            "tool_count": 0,
-            "tools": [],
-        }
-        for idx, cfg in enumerate(servers_cfg)
-    ]
-    return {
-        "enabled": True,
-        "configured_enabled": configured_enabled,
-        "status": item_status,
-        "error": last_error if failed else None,
-        "total_servers": len(server_items),
-        "connected_servers": 0,
-        "total_tools": 0,
-        "servers": server_items,
-    }
-
-
-def reconnect_mcp() -> dict:
-    """安全断开旧 MCP 连接，重置失败标记，并用最新配置重新连接后返回状态。"""
-    from qrclaw import config
-    from qrclaw.memory.context.prompt.cache import invalidate_all_prompt_caches
-
-    _cleanup_mcp()
-    if config.MCP_ENABLED and config.MCP_SERVERS:
-        _init_mcp()
-    invalidate_all_prompt_caches()
-    return get_mcp_status()
-
+def stop_memory_extractions(workspace: Workspace, session_id: str | None = None) -> None:
+    """关闭服务或删除会话时取消闲置任务；不传 session_id 时停止该工作空间全部会话。"""
+    _runner.react_loop.stop_memory_extractions(workspace, session_id)
 
 
 def run(
@@ -320,8 +67,9 @@ def run(
     on_delta: Callable[[str], None] | None = None,
     record_user_message: bool = True,
     plan_enabled: bool | None = None,
+    attachments: list[dict] | None = None,
 ):
-    """运行主 Agent；流式回调只转发对用户可见的正文。"""
+    """运行主 Agent；流式回调只转发对用户可见的正文。attachments 是本条用户消息的附件引用（不含文件内容）。"""
     logger.info(f"收到用户输入: {user_input[:100]}...")
 
     set_session(session)
@@ -332,13 +80,16 @@ def run(
         reset_wiki_reads()
     memory_integration = None
     if not is_sub_agent():
-        memory_integration = _runner.react_loop._get_memory_integration(workspace, session)
+        memory_integration = get_memory_integration(workspace, session)
         register_extractor(memory_integration.extractor)
     try:
         if memory_integration:
             memory_integration.on_run_start()
         if record_user_message:
-            session.add({"role": "user", "content": user_input})
+            message = {"role": "user", "content": user_input}
+            if attachments:
+                message["attachments"] = [dict(ref) for ref in attachments]
+            session.add(message)
         if memory_integration:
             memory_integration.extractor.collect(session.messages)
 
@@ -347,8 +98,8 @@ def run(
         from qrclaw.memory.context.runtime.manager import init_context_manager
         init_context_manager(session, workspace, is_sub_agent=is_sub_agent())
         if not is_sub_agent():
-            # 首次运行建立连接，之后各轮复用；不在本轮结束时断开。
-            _init_mcp()
+            # Web 服务启动时已在后台连接，这里等它连完；CLI 在首次运行时建立连接。之后各轮复用，不在本轮结束时断开。
+            init_mcp()
         return _runner.run(
             user_input=user_input,
             session=session,

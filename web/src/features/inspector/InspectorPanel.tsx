@@ -1,11 +1,15 @@
 import type { AgentActivity, Message, RunStatus, SessionDetail, SubAgentCard } from '../../lib/types'
 import { progressEvents, type SessionStats } from '../chat/chatModel'
 import { ArrowLeft, X } from 'lucide-react'
+import type { ApiClient } from '../../lib/api'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AgentAvatar } from '../../components/AgentAvatar'
+import { TracePanel } from '../trace/TraceViewer'
 
 type InspectorPanelProps = {
+  /** 运行轨迹等功能调用接口用。 */
+  api?: ApiClient
   session?: SessionDetail | null
   status: RunStatus
   queued: boolean
@@ -28,10 +32,13 @@ const STATE_LABEL: Record<SubAgentCard['state'], string> = { running: '运行中
 const fmt = (value: number) => value.toLocaleString('zh-CN')
 
 /** 会话属性与所选子 Agent 的完整会话共用右侧面板；宽屏常驻，窄屏为抽屉。 */
-export function InspectorPanel({ session, status, queued, activity, planEnabled, contextUsage, cards, stats, selectedCard, childSession, childMessages,
+export function InspectorPanel({ api, session, status, queued, activity, planEnabled, contextUsage, cards, stats, selectedCard, childSession, childMessages,
   childStreaming, onSelectSubAgent, onMainAgent, onOpenMemory, onClose }: InspectorPanelProps) {
   const events = progressEvents(session)
   const childEvents = progressEvents(childSession, true)
+  const turnTitles = (detail: SessionDetail | null | undefined) => Object.fromEntries((detail?.messages ?? [])
+    .filter(message => message.role === 'user' && message.uuid)
+    .map(message => [message.uuid as string, (typeof message.content === 'string' ? message.content : '').replace(/\s+/g, ' ').slice(0, 40)]))
   const threshold = session?.context_limit && session.compression_threshold ? session.compression_threshold / session.context_limit * 100 : null
 
   return (
@@ -59,6 +66,8 @@ export function InspectorPanel({ session, status, queued, activity, planEnabled,
             {!childSession && <div className="panel-value muted">正在载入子任务会话…</div>}
           </div>
         </section>
+        <TracePanel api={api} sessionId={selectedCard.childSessionId} running={selectedCard.state === 'running'}
+          refreshKey={`${childSession?.event_count ?? 0}-${childMessages.length}`} turnTitles={turnTitles(childSession)} />
         <section className="inspector-section">
           <div className="panel-title">工具状态</div>
           <div className="inspector-events">
@@ -94,6 +103,9 @@ export function InspectorPanel({ session, status, queued, activity, planEnabled,
         <div className="prop"><span>写入记忆</span><span className="prop-value">{stats.memoryWrites} 次
           <span className="prop-list">{stats.memoryPages.map(page => <button key={page} type="button" onClick={() => onOpenMemory(page)}><span>{page}</span></button>)}
             <button type="button" onClick={() => onOpenMemory()}><span>打开记忆库</span></button></span></span></div>
+        <div className="prop-sep" />
+        <TracePanel api={api} sessionId={session?.id ?? null} running={status === 'busy' || queued}
+          refreshKey={`${session?.event_count ?? 0}-${session?.message_count ?? 0}`} turnTitles={turnTitles(session)} />
         <div className="prop-sep" />
         <section className="inspector-section">
           <div className="panel-title">最近记录</div>

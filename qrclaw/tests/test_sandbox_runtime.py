@@ -85,7 +85,7 @@ def test_shell_replaces_sandbox_with_wrong_workspace_or_policy(temp_dir):
     container.exec.return_value = ExecResult(0, "new workspace", "", 0)
     with patch.object(sandbox_manager, "_containers", {"step-1": old_handle}), \
          patch.object(sandbox_manager, "_get_container_mgr", return_value=container), \
-         patch("qrclaw.agent.get_workspace", return_value=workspace), \
+         patch("qrclaw.run_context.get_workspace", return_value=workspace), \
          patch("qrclaw.sandbox.get_sandbox_config", return_value=config):
         assert shell._exec_in_sandbox("pwd", str(workspace.root)) == "new workspace"
 

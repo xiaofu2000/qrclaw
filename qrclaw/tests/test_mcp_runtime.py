@@ -1,7 +1,10 @@
 """验证 MCP 按需发现、真实 stdio 调用、常驻连接和连接清理。"""
 
+import asyncio
 import json
 import sys
+import threading
+import time
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -11,7 +14,8 @@ from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
 
 import qrclaw.config as config
 import qrclaw.tools  # noqa: F401
-from qrclaw.agent import _cleanup_mcp, _init_mcp
+from qrclaw.mcp_integration import runtime as mcp_runtime
+from qrclaw.mcp_integration.runtime import cleanup_mcp, init_mcp
 from qrclaw.graph.nodes.react_loop import run_react_loop
 from qrclaw.mcp_integration.client import MCPManager, _MCPConnection
 from qrclaw.mcp_integration.bridge import get_active_manager, register_mcp_tools, unregister_mcp_tools
@@ -55,11 +59,11 @@ def stdio_mcp(temp_dir, monkeypatch):
         "transport": "stdio", "command": sys.executable, "args": [str(server)],
     }])
 
-    assert _init_mcp()
+    assert init_mcp()
     try:
         yield get_active_manager()
     finally:
-        _cleanup_mcp()
+        cleanup_mcp()
     assert not any(name.startswith("mcp__") for name in _tools)
 
 
@@ -156,7 +160,7 @@ def test_connection_persists_across_agent_runs(stdio_mcp, temp_dir, monkeypatch)
     from qrclaw.workspace import Workspace
 
     session_before = stdio_mcp._connections['server-0'].session
-    thread_before = agent._mcp_thread
+    thread_before = mcp_runtime._mcp_thread
     workspace = Workspace(_root=temp_dir)
     session = Session(workspace.sessions_dir, resume=False)
     monkeypatch.setattr(agent._runner.react_loop, '_get_memory_integration', lambda *_args: Mock())
@@ -168,10 +172,10 @@ def test_connection_persists_across_agent_runs(stdio_mcp, temp_dir, monkeypatch)
         assert agent.run('回显', session, Console(file=StringIO()), workspace) == 'echo:hi'
         assert get_active_manager() is stdio_mcp
         assert stdio_mcp._connections['server-0'].session is session_before
-        assert agent._mcp_thread is thread_before and thread_before.is_alive()
+        assert mcp_runtime._mcp_thread is thread_before and thread_before.is_alive()
         assert 'mcp__call_tool' in _tools
-    assert _init_mcp()  # 已连接时直接复用
-    assert agent._mcp_thread is thread_before
+    assert init_mcp()  # 已连接时直接复用
+    assert mcp_runtime._mcp_thread is thread_before
 
 
 def test_failed_start_is_not_retried_until_cleanup(monkeypatch):
@@ -188,15 +192,15 @@ def test_failed_start_is_not_retried_until_cleanup(monkeypatch):
     monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'missing'}])
     monkeypatch.setattr(MCPManager, 'connect_all', broken_connect)
     try:
-        assert not _init_mcp()
-        assert not _init_mcp()
+        assert not init_mcp()
+        assert not init_mcp()
         assert len(attempts) == 1
-        assert agent._mcp_thread is None
-        _cleanup_mcp()
-        assert not _init_mcp()
+        assert mcp_runtime._mcp_thread is None
+        cleanup_mcp()
+        assert not init_mcp()
         assert len(attempts) == 2
     finally:
-        _cleanup_mcp()
+        cleanup_mcp()
     assert not any(name.startswith('mcp__') for name in _tools)
 
 
@@ -221,10 +225,119 @@ def test_server_shutdown_closes_mcp(temp_dir, monkeypatch):
     from qrclaw.workspace import Workspace
 
     cleanup = Mock()
-    monkeypatch.setattr(agent, '_cleanup_mcp', cleanup)
+    monkeypatch.setattr(mcp_runtime, 'cleanup_mcp', cleanup)
     with TestClient(create_app(Workspace(_root=temp_dir)), base_url='http://127.0.0.1', client=('127.0.0.1', 50000)):
         cleanup.assert_not_called()
     cleanup.assert_called_once()
+
+
+def test_server_startup_connects_mcp_in_background(temp_dir, monkeypatch):
+    """本地服务启动时就在后台连接 MCP，不等第一条消息。"""
+    from fastapi.testclient import TestClient
+    from qrclaw.server.app import create_app
+    from qrclaw.workspace import Workspace
+
+    start = Mock()
+    monkeypatch.setattr(mcp_runtime, 'start_mcp_in_background', start)
+    monkeypatch.setattr(mcp_runtime, 'cleanup_mcp', Mock())
+    with TestClient(create_app(Workspace(_root=temp_dir)), base_url='http://127.0.0.1', client=('127.0.0.1', 50000)):
+        start.assert_called_once_with()
+
+
+def test_background_start_skipped_without_mcp(monkeypatch):
+    """没有启用 MCP 时不启动后台线程。"""
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [])
+    assert mcp_runtime.start_mcp_in_background() is None
+    monkeypatch.setattr(config, 'MCP_ENABLED', False)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'missing'}])
+    assert mcp_runtime.start_mcp_in_background() is None
+
+
+def test_background_start_reports_connecting_and_chat_reuses_it(monkeypatch):
+    """后台连接期间查状态立即返回「正在连接」；这时来的对话等它连完直接复用，只连一次。"""
+    attempts = []
+    release = threading.Event()
+
+    async def slow_connect(self, servers):
+        attempts.append(servers)
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'slow', 'label': 'slow'}])
+    monkeypatch.setattr(MCPManager, 'connect_all', slow_connect)
+    try:
+        warmup = mcp_runtime.start_mcp_in_background()
+        deadline = time.monotonic() + 5
+        while not mcp_runtime._mcp_connecting and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert mcp_runtime._mcp_connecting
+
+        started = time.monotonic()
+        status = mcp_runtime.get_mcp_status()
+        assert time.monotonic() - started < 1
+        assert status['status'] == 'connecting'
+        assert [item['status'] for item in status['servers']] == ['connecting']
+
+        results = []
+        chat = threading.Thread(target=lambda: results.append(init_mcp()))
+        chat.start()
+        chat.join(timeout=0.3)
+        assert chat.is_alive(), '连接还没结束时对话应等待，而不是另起一次连接'
+
+        release.set()
+        chat.join(timeout=5)
+        warmup.join(timeout=5)
+        assert results == [True]
+        assert len(attempts) == 1
+        assert not mcp_runtime._mcp_connecting
+        assert mcp_runtime.get_mcp_status()['status'] != 'connecting'
+    finally:
+        release.set()
+        cleanup_mcp()
+
+
+def test_shutdown_does_not_wait_for_connection_in_progress(monkeypatch):
+    """服务刚启动、MCP 还在连接时退出，不用等连接结束或超时，也不强行取消已连上的服务。"""
+    release = threading.Event()
+
+    async def hanging_connect(self, servers):
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'hang', 'label': 'hang'}])
+    monkeypatch.setattr(MCPManager, 'connect_all', hanging_connect)
+    try:
+        warmup = mcp_runtime.start_mcp_in_background()
+        deadline = time.monotonic() + 5
+        while not mcp_runtime._mcp_connecting and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert mcp_runtime._mcp_connecting
+
+        started = time.monotonic()
+        mcp_runtime.abort_mcp_connect()
+        cleanup_mcp()
+        assert time.monotonic() - started < 3
+        warmup.join(timeout=3)
+        assert not warmup.is_alive()
+        assert not mcp_runtime._mcp_connecting
+        assert mcp_runtime._mcp_thread is None
+    finally:
+        # 放弃的连接线程只在进程退出时随之结束；测试里放行它，免得影响后面的用例。
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == 'mcp-runtime':
+                thread.join(timeout=5)
+        cleanup_mcp()
+
+
+def test_abort_is_noop_when_not_connecting():
+    """没有正在进行的连接时，退出前调用不影响下一次连接。"""
+    mcp_runtime._mcp_abort.clear()  # 每次连接开始时都会清掉，这里先清掉前面用例留下的
+    mcp_runtime.abort_mcp_connect()
+    assert not mcp_runtime._mcp_abort.is_set()
 
 
 def test_ordinary_chat_does_not_search_mcp(stdio_mcp):

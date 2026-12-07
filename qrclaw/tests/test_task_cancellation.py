@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 import pytest
 from rich.console import Console
 
-from qrclaw.agent import set_session, set_workspace
+from qrclaw.run_context import set_session, set_workspace
 from qrclaw.cancellation import CancelToken, TaskCancelledError, bind_cancel_token, check_cancelled, get_cancel_token
 from qrclaw.graph.nodes.plan_executor import PlanExecutorNode
 from qrclaw.graph.nodes.react_loop import ReactLoopNode

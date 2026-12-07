@@ -16,15 +16,14 @@ Usage::
 from __future__ import annotations
 
 import asyncio
-import json
-import sys
 from typing import Any, Optional, Type
 
 from pydantic import BaseModel, Field, create_model
 
+from qrclaw.logger import get_logger
 from qrclaw.mcp_integration.client import MCPManager
 
-logger = __import__("qrclaw.logger", fromlist=["get_logger"]).get_logger("qrclaw.mcp_integration.bridge")
+logger = get_logger("qrclaw.mcp_integration.bridge")
 
 # Module-level reference to the MCPManager used by the last register_mcp_tools() call.
 _active_manager: MCPManager | None = None
@@ -32,6 +31,7 @@ _active_manager: MCPManager | None = None
 
 # ── JSON Schema → Python type mapping ──────────────────────────────────────
 
+# 未知或缺省的类型按字符串处理。
 _TYPE_MAP: dict[str, type] = {
     "string": str,
     "integer": int,
@@ -40,13 +40,6 @@ _TYPE_MAP: dict[str, type] = {
     "array": list,
     "object": dict,
 }
-
-
-def _json_type_to_python(json_type: str | None) -> type:
-    """Map a JSON Schema primitive type to a Python type."""
-    if json_type is None:
-        return str
-    return _TYPE_MAP.get(json_type, str)
 
 
 def _build_pydantic_model(
@@ -76,7 +69,7 @@ def _build_pydantic_model(
                  if item.get("type") not in (None, "null")),
                 None,
             )
-        python_type = _json_type_to_python(json_type)
+        python_type = _TYPE_MAP.get(json_type, str)
         description = field_schema.get("description", "")
 
         if field_name in required_set:

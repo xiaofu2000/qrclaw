@@ -1,479 +1,259 @@
-"""记忆整理（做梦）Agent 专属工具集。
+"""记忆整理（做梦）的专用工具：只对分析员、整理员两个角色可见，只能读写本次做梦的副本。
 
-严格安全边界：
-1. 仅注册给 AgentType.DREAM，主 Agent 与子 Agent 均不可见；
-2. 模型无法传入任何目录或文件路径，只能传页面名称或受控的 session_id；
-3. 页面名称严格禁止 `../`、`/`、`\\`、换行、控制字符及超长字节，所有读写均锚定在当前做梦副本 pages/ 内；
-4. 单页写入大小不超过 dream_page_max_bytes（默认 100 KB），并统一经 WikiPage 序列化保证 frontmatter 合法。
+工具通过线程上下文拿到当前做梦目录，模型只能传页面名，传不了路径。
+命令形式参考 Claude 官方记忆工具（view / create / str_replace），但刻意不给"删除"和"重命名"：
+整理员要删一页只能用 memory_mark_merged 标记"已合并到某页"，真正删除由代码检查后执行。
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
+import functools
 import json
 from pathlib import Path
-from typing import Iterator
+import re
+import threading
 
 from pydantic import BaseModel, Field
 
-from qrclaw.config import settings
 from qrclaw.memory.wiki.index import atomic_write
-from qrclaw.memory.wiki.page import WikiPage
-from qrclaw.tools.registry import AgentType, _tools, register
+from qrclaw.memory.wiki.page import WikiPage, page_path
+from qrclaw.memory.wiki.search_ranker import rank_documents
+from qrclaw.tools.registry import AgentType, register
 
-DREAM_TOOL_NAMES = frozenset({
-    "memory_view",
-    "memory_create",
-    "memory_str_replace",
-    "memory_insert",
-    "memory_delete",
-    "memory_rename",
-    "transcript_list",
-    "transcript_read",
-})
+_local = threading.local()
+BOTH = [AgentType.DREAM_ANALYZER, AgentType.DREAM_ORGANIZER]
+# 整理员把一页标记为已合并时写入的正文；代码检查时按这个格式识别。
+MERGED_PATTERN = re.compile(r"^已合并到 \[\[([^\[\]]+)\]\]")
 
 
 @dataclass
 class DreamToolContext:
-    """单次做梦运行的隔离上下文，通过 ContextVar 注入给工具调用。"""
-
+    """一个 Agent 运行期间的工具上下文。"""
     pages_dir: Path
-    transcripts: dict[str, dict] = field(default_factory=dict)
-    session_order: list[str] = field(default_factory=list)
-    deleted_pages: set[str] = field(default_factory=set)
-    max_page_bytes: int = field(default_factory=lambda: settings.memory.dream_page_max_bytes)
+    transcript: Path | None = None        # 分析员只能读分配给自己的这份会话记录
+    page_max_bytes: int = 102400
+    changes: list[dict] = field(default_factory=list)
+    # 同一次做梦的分析员共用一把锁，"读页面 → 改 → 写回"不会被另一个分析员插进来。
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-_dream_ctx: ContextVar[DreamToolContext | None] = ContextVar("qrclaw_dream_tool_context", default=None)
+def set_context(context: DreamToolContext | None) -> None:
+    """做梦工作流在启动某个 Agent 前设置，结束后清空。"""
+    _local.context = context
 
 
-@contextmanager
-def dream_tool_context(ctx: DreamToolContext) -> Iterator[DreamToolContext]:
-    """在当前线程/上下文中激活做梦副本目录与会话记录。"""
-    token = _dream_ctx.set(ctx)
-    try:
-        yield ctx
-    finally:
-        _dream_ctx.reset(token)
+def _context() -> DreamToolContext:
+    context = getattr(_local, "context", None)
+    if context is None:
+        raise ToolError("做梦工具只能在记忆整理任务里使用")
+    return context
 
 
-def _require_ctx() -> DreamToolContext:
-    ctx = _dream_ctx.get()
-    if ctx is None:
-        raise RuntimeError("做梦工具只能在记忆整理任务上下文中执行")
-    return ctx
+class ToolError(Exception):
+    """返回给模型的错误说明。"""
 
 
-def validate_dream_page_name(pages_dir: Path, name: str) -> Path:
-    """严格校验页面名称并锚定到副本目录，拒绝任何路径穿越、斜杠、换行或超长名称。"""
-    if (
-        not isinstance(name, str)
-        or not name.strip()
-        or name != name.strip()
-        or name in (".", "..")
-        or ".." in name
-        or len(name.encode("utf-8")) > 252
-        or any(ch in name for ch in "/\\\r\n\0")
-        or any(ord(ch) < 32 for ch in name)
-    ):
-        raise ValueError(f"无效的页面名称: {name!r}")
-    root = pages_dir.resolve()
-    target = pages_dir / f"{name}.md"
-    if not target.resolve().is_relative_to(root):
-        raise ValueError(f"无效的页面名称: {name!r}")
-    return target
+def _tool(fn):
+    """工具出错时把原因作为结果返回给模型，让它自己调整，而不是中断整个 Agent。"""
+    @functools.wraps(fn)
+    def wrapper(**kwargs):
+        try:
+            return fn(**kwargs)
+        except (ToolError, ValueError) as exc:
+            return f"错误：{exc}"
+    return wrapper
 
 
-def _validate_metadata_lists(pages_dir: Path, tags: list[str] | None, related: list[str] | None) -> tuple[list[str], list[str]]:
-    clean_tags = list(dict.fromkeys(t.strip() for t in (tags or []) if isinstance(t, str) and t.strip()))
-    clean_related: list[str] = []
-    for item in related or []:
-        if not isinstance(item, str) or not item.strip():
-            continue
-        rname = item.strip()
-        validate_dream_page_name(pages_dir, rname)
-        if rname not in clean_related:
-            clean_related.append(rname)
-    return clean_tags, clean_related
+def _path(name: str) -> Path:
+    return page_path(_context().pages_dir, name)
 
 
-def _write_dream_page(ctx: DreamToolContext, path: Path, page: WikiPage) -> None:
-    if not page.content.strip():
-        raise ValueError("页面正文不能为空")
-    page.status = "legacy"
-    page.source_ids = []
-    page.applied_batches = []
-    raw_md = page.to_markdown()
-    encoded = raw_md.encode("utf-8")
-    if len(encoded) > ctx.max_page_bytes:
-        raise ValueError(
-            f"单页大小（{len(encoded)} 字节）超过上限 {ctx.max_page_bytes} 字节，请拆分为更小、更专注的页面"
-        )
-    ctx.pages_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, raw_md)
+def _load(name: str) -> WikiPage:
+    path = _path(name)
+    if not path.exists():
+        raise ToolError(f"页面「{name}」不存在，可以先用 memory_list 或 memory_search 查找")
+    page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=name)
+    if page is None:
+        raise ToolError(f"页面「{name}」是空的")
+    return page
 
 
-# ── Pydantic 参数模型 ────────────────────────────────────────────────────────
-
-class MemoryViewArgs(BaseModel):
-    name: str = Field(default="", description="页面名称；省略或留空时列出副本中的全部页面目录")
-    start_line: int = Field(default=1, ge=1, description="起始行号（从 1 开始）")
-    max_lines: int = Field(default=120, ge=1, le=200, description="单次最多读取的行数")
-
-
-class MemoryCreateArgs(BaseModel):
-    name: str = Field(min_length=1, description="新页面名称（不含路径与扩展名，如 'QRClaw 压缩机制'）")
-    content: str = Field(min_length=1, description="Markdown 正文")
-    description: str = Field(default="", max_length=200, description="50 字以内的简明摘要")
-    tags: list[str] = Field(default_factory=list, max_length=30, description="标签列表")
-    related: list[str] = Field(default_factory=list, max_length=30, description="关联页面名称列表")
+def _save(page: WikiPage, action: str) -> None:
+    context = _context()
+    page.updated_at = datetime.now()
+    text = page.to_markdown()
+    if len(text.encode("utf-8")) > context.page_max_bytes:
+        raise ToolError(f"页面超过 {context.page_max_bytes // 1024} KB 上限，请拆成几个更小的页面")
+    atomic_write(_path(page.name), text)
+    context.changes.append({"action": action, "page": page.name})
 
 
-class MemoryStrReplaceArgs(BaseModel):
-    name: str = Field(min_length=1, description="目标页面名称")
-    old_str: str = Field(min_length=1, description="待替换的唯一原文片段")
-    new_str: str = Field(default="", description="替换后的新文本")
-    description: str | None = Field(default=None, max_length=200, description="可选更新的页面摘要")
-    tags: list[str] | None = Field(default=None, max_length=30, description="可选更新的完整标签列表")
-    related: list[str] | None = Field(default=None, max_length=30, description="可选更新的完整关联页面列表")
+def _read_pages() -> list[WikiPage]:
+    """副本里所有能解析的页面，按文件名排序。"""
+    return [page for path in sorted(_context().pages_dir.glob("*.md"))
+            if (page := WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=path.stem)) is not None]
 
 
-class MemoryInsertArgs(BaseModel):
-    name: str = Field(min_length=1, description="目标页面名称")
-    insert_line: int = Field(ge=0, description="插入位置行号：0 表示在首行前插入，N 表示在第 N 行后插入")
-    new_str: str = Field(min_length=1, description="要插入的新文本")
-    description: str | None = Field(default=None, max_length=200, description="可选更新的页面摘要")
-    tags: list[str] | None = Field(default=None, max_length=30, description="可选更新的完整标签列表")
-    related: list[str] | None = Field(default=None, max_length=30, description="可选更新的完整关联页面列表")
+def _clean_list(values: list[str] | None) -> list[str]:
+    return list(dict.fromkeys(v.strip() for v in values or [] if v and v.strip()))
 
 
-class MemoryDeleteArgs(BaseModel):
-    name: str = Field(min_length=1, description="要从整理副本中移除的页面名称")
+# ── 参数 ──────────────────────────────────────────────────────────────────────
 
-
-class MemoryRenameArgs(BaseModel):
-    old_name: str = Field(min_length=1, description="原页面名称")
-    new_name: str = Field(min_length=1, description="新页面名称")
-    description: str | None = Field(default=None, max_length=200, description="可选更新的页面摘要")
-
-
-class TranscriptListArgs(BaseModel):
+class NoArgs(BaseModel):
     pass
 
 
-class TranscriptReadArgs(BaseModel):
-    session_id: str = Field(min_length=1, description="要读取的会话 ID（来自 transcript_list）")
-    offset: int = Field(default=0, ge=0, description="起始消息序号（从 0 开始）")
-    limit: int = Field(default=20, ge=1, le=50, description="单次读取的消息条数上限")
+class ReadArgs(BaseModel):
+    name: str = Field(description="页面名称")
+    offset: int = Field(default=0, ge=0, description="从第几行开始（从 0 开始）")
+    limit: int = Field(default=200, ge=1, le=400, description="最多读几行")
 
 
-# ── 工具实现 ─────────────────────────────────────────────────────────────────
-
-def memory_view(name: str = "", start_line: int = 1, max_lines: int = 120) -> str:
-    """列出副本全部页面，或按行分页读取指定页面的元数据与正文。"""
-    try:
-        ctx = _require_ctx()
-        ctx.pages_dir.mkdir(parents=True, exist_ok=True)
-        root = ctx.pages_dir.resolve()
-        if name == "":
-            items = []
-            total_chars = 0
-            for md_file in sorted(ctx.pages_dir.glob("*.md")):
-                if not md_file.resolve().is_relative_to(root):
-                    continue
-                page = WikiPage.from_markdown(md_file.read_text(encoding="utf-8"), fallback_name=md_file.stem)
-                if page is None:
-                    continue
-                chars = len(page.content)
-                total_chars += chars
-                items.append({
-                    "name": md_file.stem,
-                    "description": page.description,
-                    "tags": page.tags,
-                    "related": page.related,
-                    "char_count": chars,
-                    "line_count": len(page.content.splitlines()),
-                })
-            return json.dumps(
-                {"total_pages": len(items), "total_chars": total_chars, "pages": items},
-                ensure_ascii=False,
-            )
-
-        path = validate_dream_page_name(ctx.pages_dir, name)
-        if not path.exists():
-            return json.dumps({"error": f"页面「{name}」不存在"}, ensure_ascii=False)
-        page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=name)
-        if page is None:
-            return json.dumps({"error": f"页面「{name}」内容为空或损坏"}, ensure_ascii=False)
-
-        lines = page.content.splitlines()
-        total_lines = len(lines)
-        start_idx = max(0, start_line - 1)
-        end_idx = min(total_lines, start_idx + min(max_lines, 200))
-        numbered = "\n".join(f"{idx + 1:4d}: {lines[idx]}" for idx in range(start_idx, end_idx))
-        return json.dumps(
-            {
-                "name": name,
-                "description": page.description,
-                "tags": page.tags,
-                "related": page.related,
-                "start_line": start_line,
-                "end_line": end_idx,
-                "total_lines": total_lines,
-                "has_more": end_idx < total_lines,
-                "next_start_line": end_idx + 1 if end_idx < total_lines else None,
-                "content": numbered,
-            },
-            ensure_ascii=False,
-        )
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+class SearchArgs(BaseModel):
+    query: str = Field(min_length=1, description="关键词，按名称、摘要、标签和正文匹配")
+    limit: int = Field(default=10, ge=1, le=20)
 
 
-def memory_create(
-    name: str,
-    content: str,
-    description: str = "",
-    tags: list[str] | None = None,
-    related: list[str] | None = None,
-) -> str:
-    """在副本中创建新的专注记忆页面。"""
-    try:
-        ctx = _require_ctx()
-        path = validate_dream_page_name(ctx.pages_dir, name)
-        if name in ctx.deleted_pages:
-            return json.dumps({"error": f"页面「{name}」位于已删除名单中，禁止恢复"}, ensure_ascii=False)
-        if path.exists():
-            return json.dumps({"error": f"页面「{name}」已存在，请改用 memory_str_replace 或 memory_insert"}, ensure_ascii=False)
-
-        clean_tags, clean_related = _validate_metadata_lists(ctx.pages_dir, tags, related)
-        now = datetime.now()
-        page = WikiPage(
-            name=name,
-            content=content,
-            description=description.strip(),
-            tags=clean_tags,
-            related=clean_related,
-            created_at=now,
-            updated_at=now,
-            revision=1,
-            source_ids=[],
-            status="legacy",
-        )
-        _write_dream_page(ctx, path, page)
-        return json.dumps({"created": name, "char_count": len(content)}, ensure_ascii=False)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+class CreateArgs(BaseModel):
+    name: str = Field(description="页面名称，沿用「项目名 + 主题」的习惯，如「ai_remind 数据同步流程」")
+    description: str = Field(description="一句话摘要，50 字以内")
+    content: str = Field(min_length=1, description="Markdown 正文；可以用 [[页面名]] 引用其他页面")
+    tags: list[str] = Field(default_factory=list, description="1~3 个标签，第一个写项目名")
+    related: list[str] = Field(default_factory=list, description="关联页面名称")
 
 
-def memory_str_replace(
-    name: str,
-    old_str: str,
-    new_str: str = "",
-    description: str | None = None,
-    tags: list[str] | None = None,
-    related: list[str] | None = None,
-) -> str:
-    """替换副本页面中的唯一文本片段，并可同时更新摘要、标签或关联。"""
-    try:
-        ctx = _require_ctx()
-        path = validate_dream_page_name(ctx.pages_dir, name)
-        if not path.exists():
-            return json.dumps({"error": f"页面「{name}」不存在"}, ensure_ascii=False)
-        page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=name)
-        if page is None:
-            return json.dumps({"error": f"页面「{name}」无法解析"}, ensure_ascii=False)
+class ReplaceArgs(BaseModel):
+    name: str = Field(description="页面名称")
+    old_str: str = Field(min_length=1, description="要替换的原文，必须在正文里恰好出现一次")
+    new_str: str = Field(default="", description="替换成的新文本，留空表示删掉这段")
 
-        occurrences = page.content.count(old_str)
-        if occurrences == 0:
-            return json.dumps({"error": "未找到匹配的 old_str，请先用 memory_view 核对原文"}, ensure_ascii=False)
-        if occurrences > 1:
-            return json.dumps({"error": f"old_str 出现了 {occurrences} 次，请补充上下文使其唯一"}, ensure_ascii=False)
 
-        page.content = page.content.replace(old_str, new_str, 1)
+class MetaArgs(BaseModel):
+    name: str = Field(description="页面名称")
+    description: str | None = Field(default=None, description="新的摘要；不改就不传")
+    tags: list[str] | None = Field(default=None, description="新的完整标签列表；不改就不传")
+    related: list[str] | None = Field(default=None, description="新的完整关联列表；不改就不传")
+
+
+class MergeArgs(BaseModel):
+    name: str = Field(description="要并掉的页面")
+    target: str = Field(description="内容已经并入的目标页面，必须存在")
+
+
+class TranscriptArgs(BaseModel):
+    offset: int = Field(default=0, ge=0, description="从第几个字符开始")
+    limit: int = Field(default=8000, ge=500, le=20000, description="最多读多少字符")
+
+
+# ── 工具 ──────────────────────────────────────────────────────────────────────
+
+@register(description="列出副本里的全部记忆页面：名称、摘要、标签、关联和正文字数。", args_model=NoArgs, agents=BOTH)
+@_tool
+def memory_list() -> str:
+    items = []
+    for page in _read_pages():
+        merged = MERGED_PATTERN.match(page.content.strip())
+        items.append({"name": page.name, "description": page.description, "tags": page.tags, "related": page.related,
+                      "chars": len(page.content), **({"merged_into": merged.group(1)} if merged else {})})
+    return json.dumps({"total": len(items), "pages": items}, ensure_ascii=False)
+
+
+@register(description="按行分页读取一个页面的正文，每行带行号；next_offset 不为空时可以继续读。", args_model=ReadArgs, agents=BOTH)
+@_tool
+def memory_read(name: str, offset: int = 0, limit: int = 200) -> str:
+    page = _load(name)
+    lines = page.content.splitlines()
+    chunk = lines[offset:offset + limit]
+    end = offset + len(chunk)
+    return json.dumps({"name": page.name, "description": page.description, "tags": page.tags, "related": page.related,
+                       "total_lines": len(lines), "content": "\n".join(f"{offset + i + 1:>5}\t{line}" for i, line in enumerate(chunk)),
+                       "next_offset": end if end < len(lines) else None}, ensure_ascii=False)
+
+
+@register(description="按关键词在副本里找页面，返回名称、摘要和命中片段。", args_model=SearchArgs, agents=BOTH)
+@_tool
+def memory_search(query: str, limit: int = 10) -> str:
+    from qrclaw.memory.wiki.wiki_memory import WikiMemory
+    pages = _read_pages()
+    # 和记忆库检索用同一套中英混合 BM25 排序，多个关键词也能找到，按相关度排。
+    hits = []
+    for entry in rank_documents(query, pages, WikiMemory._page_search_fields, limit=limit):
+        page, folded = entry.item, entry.item.content.casefold()
+        at = next((i for term in (query, *query.split()) if (i := folded.find(term.casefold())) >= 0), -1)
+        snippet = page.content[max(0, at - 60):at + 120] if at >= 0 else page.content[:120]
+        hits.append({"name": page.name, "description": page.description, "snippet": snippet})
+    return json.dumps({"query": query, "pages": hits}, ensure_ascii=False)
+
+
+@register(description="新建一个页面。页面已存在时报错，请改用 memory_str_replace 修改。", args_model=CreateArgs, agents=BOTH)
+@_tool
+def memory_create(name: str, description: str, content: str, tags: list[str] | None = None, related: list[str] | None = None) -> str:
+    with _context().lock:
+        if _path(name).exists():
+            raise ToolError(f"页面「{name}」已存在（可能是另一个分析员刚建的），请用 memory_read 查看后再用 memory_str_replace 修改")
+        _save(WikiPage(name=name, content=content.strip(), description=description.strip(),
+                       tags=_clean_list(tags), related=_clean_list(related)), "create")
+    return f"已新建页面「{name}」。"
+
+
+@register(description="把页面正文里的一段原文替换成新文本。原文必须恰好出现一次；改之前先用 memory_read 读最新内容。", args_model=ReplaceArgs, agents=BOTH)
+@_tool
+def memory_str_replace(name: str, old_str: str, new_str: str = "") -> str:
+    with _context().lock:
+        page = _load(name)
+        count = page.content.count(old_str)
+        if count == 0:
+            raise ToolError("正文里没有找到这段原文，可能已被另一个分析员改过；请先用 memory_read 读最新内容（行号不属于正文）")
+        if count > 1:
+            raise ToolError(f"这段原文出现了 {count} 次，请多带一些上下文让它唯一")
+        page.content = page.content.replace(old_str, new_str, 1).strip()
+        if not page.content:
+            raise ToolError("替换后正文为空；要并掉整页请用 memory_mark_merged")
+        _save(page, "update")
+    return f"已修改页面「{name}」。"
+
+
+@register(description="修改页面的摘要、标签或关联，只改传入的字段。", args_model=MetaArgs, agents=BOTH)
+@_tool
+def memory_update_meta(name: str, description: str | None = None, tags: list[str] | None = None, related: list[str] | None = None) -> str:
+    with _context().lock:
+        page = _load(name)
         if description is not None:
             page.description = description.strip()
-        if tags is not None or related is not None:
-            clean_tags, clean_related = _validate_metadata_lists(
-                ctx.pages_dir,
-                page.tags if tags is None else tags,
-                page.related if related is None else related,
-            )
-            page.tags = clean_tags
-            page.related = clean_related
-        page.updated_at = datetime.now()
-        _write_dream_page(ctx, path, page)
-        return json.dumps({"updated": name, "char_count": len(page.content)}, ensure_ascii=False)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+        if tags is not None:
+            page.tags = _clean_list(tags)
+        if related is not None:
+            page.related = _clean_list(related)
+        _save(page, "update_meta")
+    return f"已更新页面「{name}」的摘要、标签或关联。"
 
 
-def memory_insert(
-    name: str,
-    insert_line: int,
-    new_str: str,
-    description: str | None = None,
-    tags: list[str] | None = None,
-    related: list[str] | None = None,
-) -> str:
-    """在副本页面指定行位置插入新内容。"""
-    try:
-        ctx = _require_ctx()
-        path = validate_dream_page_name(ctx.pages_dir, name)
-        if not path.exists():
-            return json.dumps({"error": f"页面「{name}」不存在"}, ensure_ascii=False)
-        page = WikiPage.from_markdown(path.read_text(encoding="utf-8"), fallback_name=name)
-        if page is None:
-            return json.dumps({"error": f"页面「{name}」无法解析"}, ensure_ascii=False)
-
-        lines = page.content.splitlines()
-        if insert_line > len(lines):
-            return json.dumps(
-                {"error": f"insert_line ({insert_line}) 超出总行数 ({len(lines)})"},
-                ensure_ascii=False,
-            )
-        inserted = new_str.splitlines()
-        updated_lines = lines[:insert_line] + inserted + lines[insert_line:]
-        page.content = "\n".join(updated_lines)
-        if description is not None:
-            page.description = description.strip()
-        if tags is not None or related is not None:
-            clean_tags, clean_related = _validate_metadata_lists(
-                ctx.pages_dir,
-                page.tags if tags is None else tags,
-                page.related if related is None else related,
-            )
-            page.tags = clean_tags
-            page.related = clean_related
-        page.updated_at = datetime.now()
-        _write_dream_page(ctx, path, page)
-        return json.dumps({"updated": name, "total_lines": len(updated_lines)}, ensure_ascii=False)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+@register(description="把一页标记为「已合并到目标页」。先确认它的有效内容都已经并进目标页；真正删除由系统检查后执行。",
+          args_model=MergeArgs, agents=[AgentType.DREAM_ORGANIZER])
+@_tool
+def memory_mark_merged(name: str, target: str) -> str:
+    if name == target:
+        raise ToolError("不能合并到自己")
+    with _context().lock:
+        page = _load(name)
+        if MERGED_PATTERN.match(_load(target).content.strip()):
+            raise ToolError(f"目标页「{target}」自己也已被标记合并，请合并到最终页面")
+        page.content = f"已合并到 [[{target}]]"
+        _save(page, "mark_merged")
+    return f"已把「{name}」标记为合并到「{target}」。"
 
 
-def memory_delete(name: str) -> str:
-    """删除副本中的冗余或已合并页面。"""
-    try:
-        ctx = _require_ctx()
-        path = validate_dream_page_name(ctx.pages_dir, name)
-        if not path.exists():
-            return json.dumps({"error": f"页面「{name}」不存在"}, ensure_ascii=False)
-        path.unlink()
-        return json.dumps({"deleted": name}, ensure_ascii=False)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
-
-
-def memory_rename(old_name: str, new_name: str, description: str | None = None) -> str:
-    """重命名副本中的页面，并同步更新副本内其他页面的关联引用。"""
-    try:
-        ctx = _require_ctx()
-        old_path = validate_dream_page_name(ctx.pages_dir, old_name)
-        new_path = validate_dream_page_name(ctx.pages_dir, new_name)
-        if new_name in ctx.deleted_pages:
-            return json.dumps({"error": f"目标名称「{new_name}」位于已删除名单中，禁止恢复"}, ensure_ascii=False)
-        if not old_path.exists():
-            return json.dumps({"error": f"原页面「{old_name}」不存在"}, ensure_ascii=False)
-        if new_path.exists():
-            return json.dumps({"error": f"目标页面「{new_name}」已存在"}, ensure_ascii=False)
-
-        page = WikiPage.from_markdown(old_path.read_text(encoding="utf-8"), fallback_name=old_name)
-        if page is None:
-            return json.dumps({"error": f"原页面「{old_name}」无法解析"}, ensure_ascii=False)
-
-        page.name = new_name
-        if description is not None:
-            page.description = description.strip()
-        page.updated_at = datetime.now()
-        _write_dream_page(ctx, new_path, page)
-        old_path.unlink()
-        return json.dumps({"renamed": old_name, "to": new_name}, ensure_ascii=False)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
-
-
-def transcript_list() -> str:
-    """列出本次整理范围内的全部主会话摘要（标题、时间、有效正文条数）。"""
-    try:
-        ctx = _require_ctx()
-        items = []
-        for sid in ctx.session_order:
-            entry = ctx.transcripts.get(sid)
-            if not entry:
-                continue
-            items.append({
-                "session_id": sid,
-                "title": entry.get("title", ""),
-                "updated_at": entry.get("updated_at", ""),
-                "message_count": len(entry.get("messages", [])),
-            })
-        return json.dumps({"total_sessions": len(items), "sessions": items}, ensure_ascii=False)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
-
-
-def transcript_read(session_id: str, offset: int = 0, limit: int = 20) -> str:
-    """分页读取指定会话的有效用户/助手对话正文，单次带字符上限保护。"""
-    try:
-        ctx = _require_ctx()
-        entry = ctx.transcripts.get(session_id)
-        if entry is None:
-            return json.dumps({"error": f"会话「{session_id}」不在本次整理输入范围内"}, ensure_ascii=False)
-
-        all_msgs = entry.get("messages", [])
-        total = len(all_msgs)
-        max_count = min(limit, 50)
-        sliced = []
-        char_budget = 12000
-        used_chars = 0
-        idx = offset
-
-        while idx < total and len(sliced) < max_count:
-            msg = all_msgs[idx]
-            body = str(msg.get("content", ""))
-            if len(body) > 4000:
-                body = body[:4000] + "\n...[单条消息过长已截断]..."
-            if sliced and used_chars + len(body) > char_budget:
-                break
-            sliced.append({"index": idx, "role": msg.get("role", "user"), "content": body})
-            used_chars += len(body)
-            idx += 1
-
-        return json.dumps(
-            {
-                "session_id": session_id,
-                "title": entry.get("title", ""),
-                "total_messages": total,
-                "offset": offset,
-                "next_offset": idx if idx < total else None,
-                "messages": sliced,
-            },
-            ensure_ascii=False,
-        )
-    except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False)
-
-
-_TOOL_SPECS = (
-    (memory_view, MemoryViewArgs, "查看整理副本中的全部页面列表（不传 name），或按行分页读取指定页面的元数据与正文。"),
-    (memory_create, MemoryCreateArgs, "在整理副本中创建新的专注记忆页面（单页不超过 100 KB）。"),
-    (memory_str_replace, MemoryStrReplaceArgs, "替换整理副本指定页面中的唯一原文片段，可同步更新摘要、标签或关联页面。"),
-    (memory_insert, MemoryInsertArgs, "在整理副本指定页面的行号位置插入新内容。"),
-    (memory_delete, MemoryDeleteArgs, "从整理副本中删除已被合并或过期的旧页面。"),
-    (memory_rename, MemoryRenameArgs, "重命名整理副本中的页面。"),
-    (transcript_list, TranscriptListArgs, "列出本次做梦输入的全部主会话（ID、标题、时间、消息条数）。"),
-    (transcript_read, TranscriptReadArgs, "按消息偏移量分页读取指定主会话的用户/助手正文记录。"),
-)
-
-
-def ensure_dream_tools_registered() -> None:
-    """确保做梦专属工具已在全局注册表中注册（兼容测试中清空 _tools 的情况）。"""
-    for fn, model, desc in _TOOL_SPECS:
-        if fn.__name__ not in _tools:
-            register(description=desc, args_model=model, agents=[AgentType.DREAM])(fn)
-
-
-ensure_dream_tools_registered()
+@register(description="分段读取分配给你的那一个会话的完整记录；next_offset 不为空时继续读，直到读完。",
+          args_model=TranscriptArgs, agents=[AgentType.DREAM_ANALYZER])
+@_tool
+def transcript_read(offset: int = 0, limit: int = 8000) -> str:
+    transcript = _context().transcript
+    if transcript is None or not transcript.exists():
+        raise ToolError("没有分配给你的会话记录")
+    text = transcript.read_text(encoding="utf-8")
+    chunk = text[offset:offset + limit]
+    end = offset + len(chunk)
+    return json.dumps({"total_chars": len(text), "offset": offset, "content": chunk,
+                       "next_offset": end if end < len(text) else None}, ensure_ascii=False)

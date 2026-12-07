@@ -34,6 +34,13 @@ from qrclaw.subagent_progress import prepare_sub_agent, record_sub_agent_end, su
 logger = get_logger("qrclaw.graph.nodes.plan_executor")
 
 
+def _prior_context(past_steps: list[StepResult]) -> str:
+    """把已完成步骤的真实结果拼成子任务提示里的前置上下文。"""
+    if not past_steps:
+        return ""
+    return "\n\n【前置步骤结果】\n" + "\n---\n".join(sr.to_context_prompt() for sr in past_steps)
+
+
 class PlanExecutorNode:
 
     def __init__(self):
@@ -180,11 +187,7 @@ class PlanExecutorNode:
     def _run_serial(self, step, goal: str, past_steps: list[StepResult], workspace, run_sub_agent_fn,
                     console, child_id: str, parent_id: str) -> str:
         """执行一个已登记的计划子任务。"""
-        prior_context = ""
-        if past_steps:
-            prior_context = "\n\n【前置步骤结果】\n" + "\n---\n".join(
-                sr.to_context_prompt() for sr in past_steps
-            )
+        prior_context = _prior_context(past_steps)
 
         ps = get_context_manager().plan_state
         project_path_hint = f"\n\n【项目根目录】{ps.project_path}" if ps and ps.project_path else ""
@@ -215,12 +218,7 @@ class PlanExecutorNode:
         notify_queue: queue.Queue = queue.Queue()
         parent_token = get_cancel_token()
 
-        # 构建前置步骤上下文（用 past_steps 里的真实结果）
-        prior_context = ""
-        if past_steps:
-            prior_context = "\n\n【前置步骤结果】\n" + "\n---\n".join(
-                sr.to_context_prompt() for sr in past_steps
-            )
+        prior_context = _prior_context(past_steps)
 
         ps = get_context_manager().plan_state
         project_path_hint = f"\n【项目根目录】{ps.project_path}" if ps and ps.project_path else ""

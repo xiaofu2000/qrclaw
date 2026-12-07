@@ -1,7 +1,6 @@
 """
 Agent 管理工具
 """
-from pathlib import Path
 from qrclaw.home import qrclaw_home
 import shutil
 import yaml
@@ -22,11 +21,6 @@ class CreateAgentArgs(BaseModel):
 
 class DeleteAgentArgs(BaseModel):
     name: str = Field(description="要删除的 Agent 名称")
-
-
-def _is_valid_name(name: str) -> bool:
-    """检查 agent 名称是否合法"""
-    return is_valid_agent_id(name)
 
 
 def _add_agent_permissions(name: str, sandbox_enabled: bool = True):
@@ -107,7 +101,7 @@ def create_agent(name: str) -> str:
     logger.info(f"创建 Agent: {name}")
 
     # 验证名称
-    if not _is_valid_name(name):
+    if not is_valid_agent_id(name):
         error_msg = f"错误：Agent 名称不合法，只能包含字母、数字、中划线和下划线: {name}"
         logger.warning(error_msg)
         return error_msg
@@ -121,10 +115,8 @@ def create_agent(name: str) -> str:
 
     try:
         # 创建目录结构
-        (agent_dir / "sessions").mkdir(parents=True, exist_ok=True)
-        (agent_dir / "logs").mkdir(parents=True, exist_ok=True)
-        (agent_dir / "skills").mkdir(parents=True, exist_ok=True)
-        (agent_dir / "memory").mkdir(parents=True, exist_ok=True)
+        for sub in ("sessions", "logs", "skills", "memory"):
+            (agent_dir / sub).mkdir(parents=True, exist_ok=True)
 
         # 创建 AGENT.md 模板
         agent_file = agent_dir / "AGENT.md"
@@ -157,7 +149,7 @@ def delete_agent(name: str) -> str:
     """
     logger.info(f"删除 Agent: {name}")
 
-    if not _is_valid_name(name):
+    if not is_valid_agent_id(name):
         return f"错误：Agent 名称不合法: {name}"
 
     # 不允许删除 default agent

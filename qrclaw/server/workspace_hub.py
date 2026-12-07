@@ -1,7 +1,6 @@
 """多工作空间（Agent）运行时路由与生命周期中心。
 
-在不改动 ``routes.py`` 与 ``wiki_routes.py`` 的前提下，按 ``agent_id`` 懒加载并缓存各自独立的
-``Workspace`` 及子 ``FastAPI`` 实例，实现跨项目的会话、运行状态与 Wiki 记忆完全隔离。
+按 ``agent_id`` 懒加载并缓存各自独立的 ``Workspace`` 及子 ``FastAPI`` 实例，实现跨项目的会话、运行状态与 Wiki 记忆完全隔离。
 """
 from __future__ import annotations
 
@@ -9,20 +8,22 @@ from dataclasses import dataclass
 from threading import RLock
 from typing import Any, Callable
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import qrclaw.workspace as workspace_module
 from qrclaw.logger import get_logger
 from qrclaw.workspace import Workspace, is_valid_agent_id
 
+from .errors import install_error_handlers
 from .routes import build_router
+from .scheduler import heartbeat_running, start_scheduler, stop_scheduler
 from .session_service import SessionService
 
 logger = get_logger("qrclaw.server.workspace_hub")
 
 _WORKSPACE_EXACT_PATHS = frozenset({"/health", "/v1/models", "/v1/sessions", "/v1/chat", "/v1/wiki"})
-_WORKSPACE_PREFIXES = ("/v1/sessions/", "/v1/chat/", "/v1/wiki/")
+_WORKSPACE_PREFIXES = ("/v1/sessions/", "/v1/chat/", "/v1/wiki/", "/v1/search/", "/v1/schedule/")
 
 
 def _is_workspace_route(path: str) -> bool:
@@ -33,7 +34,6 @@ def _is_workspace_route(path: str) -> bool:
 @dataclass
 class _WorkspaceRuntime:
     workspace: Workspace
-    router: APIRouter
     sub_app: FastAPI
     list_sessions_endpoint: Callable[[], list[dict[str, Any]]] | None = None
     recovered: bool = False
@@ -55,10 +55,6 @@ class WorkspaceHub:
         with self._lock:
             return self._active_agent_id
 
-    @property
-    def active_workspace(self) -> Workspace:
-        return self.get_runtime(self.active_agent_id).workspace
-
     def has_workspace(self, agent_id: str) -> bool:
         """检查工作空间是否已存在（避免非法请求头在磁盘上静默创建幽灵目录）。"""
         if not is_valid_agent_id(agent_id):
@@ -70,65 +66,53 @@ class WorkspaceHub:
 
     def _create_runtime(self, ws: Workspace) -> _WorkspaceRuntime:
         sub_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-
-        @sub_app.exception_handler(ValueError)
-        async def _bad_input(request: Request, exc: ValueError):
-            return JSONResponse({"detail": str(exc)}, status_code=400)
-
+        install_error_handlers(sub_app)
         router = build_router(ws)
         sub_app.include_router(router)
-
-        list_endpoint = None
-        for route in router.routes:
-            if getattr(route, "path", None) == "/v1/sessions" and "GET" in (getattr(route, "methods", None) or set()):
-                list_endpoint = route.endpoint
-                break
-
-        runtime = _WorkspaceRuntime(
-            workspace=ws,
-            router=router,
-            sub_app=sub_app,
-            list_sessions_endpoint=list_endpoint,
-            recovered=False,
-        )
+        # 会话列表接口带运行状态，用来判断工作空间是否仍有任务。
+        list_endpoint = next((route.endpoint for route in router.routes
+                              if getattr(route, "path", None) == "/v1/sessions"
+                              and "GET" in (getattr(route, "methods", None) or set())), None)
+        runtime = _WorkspaceRuntime(workspace=ws, sub_app=sub_app, list_sessions_endpoint=list_endpoint)
         self._runtimes[ws.agent_id] = runtime
         return runtime
 
     def _recover_runtime(self, runtime: _WorkspaceRuntime) -> None:
-        """为工作空间恢复持久化的会话变更、待提取记忆批次与 Wiki 修复队列。"""
+        """为工作空间恢复持久化的会话变更、待提取记忆批次与 Wiki 修复队列，并启动定时任务。"""
         if runtime.recovered:
             return
-        from qrclaw.agent import _runner
+        from qrclaw.agent import resume_memory_extractions
         from qrclaw.memory.wiki import WikiMemory
 
         ws = runtime.workspace
         SessionService(ws).recover_session_changes()
-        _runner.react_loop.resume_memory_extractions(ws)
+        resume_memory_extractions(ws)
         wiki = WikiMemory.for_workspace(ws.memory_dir)
         wiki.rebuild_index()
-        wiki.dream_worker.recover_interrupted()
+        wiki.dreams.recover()
         wiki.repair_worker.closed = False
         wiki.repair_worker.resume()
+        start_scheduler(ws)  # 心跳与定时整理记忆
         runtime.recovered = True
         logger.info("工作空间运行时已就绪: %s (%s)", ws.agent_id, ws.root)
 
     def _stop_runtime(self, runtime: _WorkspaceRuntime, *, clear_wiki_cache: bool = False) -> None:
-        """停止工作空间的后台记忆提取、Wiki 修复与记忆做梦线程。"""
-        from qrclaw.agent import _runner
-        from qrclaw.memory import wiki as wiki_pkg
+        """停止工作空间的定时任务、后台记忆提取、Wiki 修复与记忆做梦线程。"""
+        from qrclaw.agent import stop_memory_extractions
         from qrclaw.memory.wiki import WikiMemory
         import qrclaw.memory.wiki.wiki_memory as wiki_memory_mod
 
         ws = runtime.workspace
+        stop_scheduler(ws)
         if runtime.recovered:
             try:
-                _runner.react_loop.stop_memory_extractions(ws)
+                stop_memory_extractions(ws)
             except Exception as exc:
                 logger.warning("停止记忆提取失败 (%s): %s", ws.agent_id, exc)
             try:
                 wiki = WikiMemory.for_workspace(ws.memory_dir)
                 wiki.repair_worker.close()
-                wiki.dream_worker.close()
+                wiki.dreams.shutdown()
             except Exception as exc:
                 logger.warning("关闭 Wiki 后台线程失败 (%s): %s", ws.agent_id, exc)
             runtime.recovered = False
@@ -143,10 +127,9 @@ class WorkspaceHub:
                 except Exception:
                     pass
                 try:
-                    cached.dream_worker.close()
+                    cached.dreams.shutdown()
                 except Exception:
                     pass
-            _ = wiki_pkg
 
     def startup(self) -> None:
         """主应用 lifespan 启动时恢复所有已注册工作空间。"""
@@ -181,16 +164,23 @@ class WorkspaceHub:
                 self._recover_runtime(runtime)
             return runtime
 
+    def runtime_for_request(self, requested_id: str) -> _WorkspaceRuntime:
+        """按请求头 X-QRClaw-Workspace 的值取运行时，空值表示当前激活的工作空间；出错时抛 HTTPException。"""
+        if requested_id:
+            if not is_valid_agent_id(requested_id):
+                raise HTTPException(status_code=400, detail=f"无效的工作空间 ID: {requested_id}")
+            if not self.has_workspace(requested_id):
+                raise HTTPException(status_code=404, detail=f"工作空间 '{requested_id}' 不存在")
+        try:
+            return self.get_runtime(requested_id or None)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     def resolve_workspace(self, request: Request) -> Workspace:
         """从请求头 X-QRClaw-Workspace 或当前激活工作空间解析目标 Workspace。"""
-        header_val = request.headers.get("x-qrclaw-workspace", "").strip()
-        if header_val:
-            if not is_valid_agent_id(header_val):
-                raise HTTPException(status_code=400, detail=f"无效的工作空间 ID: {header_val}")
-            if not self.has_workspace(header_val):
-                raise HTTPException(status_code=404, detail=f"工作空间 '{header_val}' 不存在")
-            return self.get_runtime(header_val).workspace
-        return self.active_workspace
+        return self.runtime_for_request(request.headers.get("x-qrclaw-workspace", "").strip()).workspace
 
     def switch(self, agent_id: str) -> Workspace:
         """切换默认激活的工作空间，按需初始化对应子应用。"""
@@ -206,14 +196,16 @@ class WorkspaceHub:
             return runtime.workspace
 
     def has_active_runs(self, agent_id: str) -> bool:
-        """检查指定工作空间是否仍有排队中、运行中、后台子 Agent 或记忆做梦任务。"""
+        """检查指定工作空间是否仍有排队中、运行中、后台子 Agent、心跳或记忆做梦任务。"""
         with self._lock:
             runtime = self._runtimes.get(agent_id)
         if runtime is None:
             return False
+        if heartbeat_running(runtime.workspace):
+            return True
         try:
             from qrclaw.memory.wiki import WikiMemory
-            if WikiMemory.for_workspace(runtime.workspace.memory_dir).dream_worker.active_count() > 0:
+            if WikiMemory.for_workspace(runtime.workspace.memory_dir).dreams.active() is not None:
                 return True
         except Exception as exc:
             logger.warning("检查工作空间做梦状态失败 (%s): %s", agent_id, exc)
@@ -255,34 +247,12 @@ class WorkspaceDispatchMiddleware:
             await self.app(scope, receive, send)
             return
 
-        requested_id = ""
-        for raw_key, raw_val in scope.get("headers") or ():
-            if raw_key == b"x-qrclaw-workspace":
-                requested_id = raw_val.decode("latin-1", errors="ignore").strip()
-                break
-
-        if requested_id:
-            if not is_valid_agent_id(requested_id):
-                resp = JSONResponse({"detail": f"无效的工作空间 ID: {requested_id}"}, status_code=400)
-                await resp(scope, receive, send)
-                return
-            if not self.hub.has_workspace(requested_id):
-                resp = JSONResponse({"detail": f"工作空间 '{requested_id}' 不存在"}, status_code=404)
-                await resp(scope, receive, send)
-                return
-            target_id = requested_id
-        else:
-            target_id = self.hub.active_agent_id
-
+        requested_id = next((raw_val.decode("latin-1", errors="ignore").strip()
+                             for raw_key, raw_val in scope.get("headers") or ()
+                             if raw_key == b"x-qrclaw-workspace"), "")
         try:
-            runtime = self.hub.get_runtime(target_id)
-        except LookupError as exc:
-            resp = JSONResponse({"detail": str(exc)}, status_code=404)
-            await resp(scope, receive, send)
+            runtime = self.hub.runtime_for_request(requested_id)
+        except HTTPException as exc:
+            await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
             return
-        except ValueError as exc:
-            resp = JSONResponse({"detail": str(exc)}, status_code=400)
-            await resp(scope, receive, send)
-            return
-
         await runtime.sub_app(scope, receive, send)

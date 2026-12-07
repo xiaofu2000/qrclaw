@@ -9,8 +9,8 @@
 - logs/            日志文件
 """
 
+import copy
 import yaml
-from pathlib import Path
 from typing import Any
 from qrclaw.home import qrclaw_home
 from qrclaw.logger import get_logger
@@ -61,16 +61,20 @@ DEFAULT_CONFIG = {
         "min_turns": 3,
         "idle_seconds": 120,
         "cooldown_seconds": 300,
-        "dream_default_sessions": 20,
-        "dream_max_sessions": 100,
-        "dream_max_steps": 200,
-        "dream_max_tokens": 2000000,
-        "dream_page_max_bytes": 102400,
-        "dream_schedule_enabled": False,
-        "store_versions_keep": 5,
-        "store_versions_days": 30,
-        "history_keep": 20,
         "history_days": 30,
+        "history_keep": 20,
+        "store_versions_days": 30,
+        "store_versions_keep": 5,
+        "dream_max_sessions": 20,
+        "dream_recent_days": 14,
+        "dream_parallel": 20,
+        "dream_max_steps": 40,
+        "dream_page_max_bytes": 102400,
+        "dream_warn_pages": 60,
+        "dream_warn_bytes": 307200,
+        "dream_max_context_ratio": 0.4,
+        "dream_schedule_enabled": True,
+        "dream_schedule_time": "03:00",
     },
     "mcp": {
         "servers": [],
@@ -105,16 +109,20 @@ ENV_OVERRIDES: dict[str, tuple[str, str]] = {
     "MEMORY_MIN_TURNS": ("memory", "min_turns"),
     "MEMORY_IDLE_SECONDS": ("memory", "idle_seconds"),
     "MEMORY_COOLDOWN_SECONDS": ("memory", "cooldown_seconds"),
-    "MEMORY_DREAM_DEFAULT_SESSIONS": ("memory", "dream_default_sessions"),
-    "MEMORY_DREAM_MAX_SESSIONS": ("memory", "dream_max_sessions"),
-    "MEMORY_DREAM_MAX_STEPS": ("memory", "dream_max_steps"),
-    "MEMORY_DREAM_MAX_TOKENS": ("memory", "dream_max_tokens"),
-    "MEMORY_DREAM_PAGE_MAX_BYTES": ("memory", "dream_page_max_bytes"),
-    "MEMORY_DREAM_SCHEDULE_ENABLED": ("memory", "dream_schedule_enabled"),
-    "MEMORY_STORE_VERSIONS_KEEP": ("memory", "store_versions_keep"),
-    "MEMORY_STORE_VERSIONS_DAYS": ("memory", "store_versions_days"),
-    "MEMORY_HISTORY_KEEP": ("memory", "history_keep"),
     "MEMORY_HISTORY_DAYS": ("memory", "history_days"),
+    "MEMORY_HISTORY_KEEP": ("memory", "history_keep"),
+    "MEMORY_STORE_VERSIONS_DAYS": ("memory", "store_versions_days"),
+    "MEMORY_STORE_VERSIONS_KEEP": ("memory", "store_versions_keep"),
+    "MEMORY_DREAM_MAX_SESSIONS": ("memory", "dream_max_sessions"),
+    "MEMORY_DREAM_RECENT_DAYS": ("memory", "dream_recent_days"),
+    "MEMORY_DREAM_PARALLEL": ("memory", "dream_parallel"),
+    "MEMORY_DREAM_MAX_STEPS": ("memory", "dream_max_steps"),
+    "MEMORY_DREAM_PAGE_MAX_BYTES": ("memory", "dream_page_max_bytes"),
+    "MEMORY_DREAM_WARN_PAGES": ("memory", "dream_warn_pages"),
+    "MEMORY_DREAM_WARN_BYTES": ("memory", "dream_warn_bytes"),
+    "MEMORY_DREAM_MAX_CONTEXT_RATIO": ("memory", "dream_max_context_ratio"),
+    "MEMORY_DREAM_SCHEDULE_ENABLED": ("memory", "dream_schedule_enabled"),
+    "MEMORY_DREAM_SCHEDULE_TIME": ("memory", "dream_schedule_time"),
     "MCP_ENABLED": ("mcp", "enabled"),
     "MCP_SERVERS": ("mcp", "servers"),  # JSON 数组
 }
@@ -144,8 +152,8 @@ def _write_config(config: dict):
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
-    """深度合并两个字典"""
-    result = base.copy()
+    """深度合并两个字典，返回全新的副本：之后修改结果不会影响 base（例如 DEFAULT_CONFIG）。"""
+    result = copy.deepcopy(base)
     for key, value in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = _deep_merge(result[key], value)
@@ -167,13 +175,18 @@ def init_config():
     logger.info("请编辑配置文件，填入你的 API Key")
 
 
+def _load_yaml() -> Any:
+    """解析配置文件；空文件按空映射处理。"""
+    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
 def read_config_file() -> dict:
     """读取配置文件原始内容（不合并默认值）；文件不存在时先创建默认配置，内容损坏时记错误并按空配置处理。"""
     if not CONFIG_FILE.exists():
         init_config()
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+        data = _load_yaml()
     except Exception as e:
         logger.error(f"读取配置文件失败，使用默认配置: {e}", exc_info=True)
         return {}
@@ -187,12 +200,8 @@ def read_config_file() -> dict:
 def get_config() -> dict:
     """获取完整配置字典"""
     if not CONFIG_FILE.exists():
-        return DEFAULT_CONFIG.copy()
-
-    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f) or {}
-
-    return _deep_merge(DEFAULT_CONFIG, config)
+        return copy.deepcopy(DEFAULT_CONFIG)
+    return _deep_merge(DEFAULT_CONFIG, _load_yaml())
 
 
 def get(key: str, default: Any = None) -> Any:
@@ -224,12 +233,3 @@ def set_config(key: str, value: Any):
     target[keys[-1]] = value
     _write_config(config)
 
-
-def get_config_path() -> Path:
-    """获取配置文件路径"""
-    return CONFIG_FILE
-
-
-def get_config_dir() -> Path:
-    """获取配置目录路径"""
-    return CONFIG_DIR

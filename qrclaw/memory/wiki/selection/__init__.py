@@ -5,10 +5,5 @@ Wiki Page 智能选择器模块
 """
 
 from qrclaw.memory.wiki.selection.wiki_selector import WikiPageSelector
-from qrclaw.memory.wiki.selection.schemas import SelectionResult, SelectedPage
 
-__all__ = [
-    "WikiPageSelector",
-    "SelectionResult",
-    "SelectedPage",
-]
+__all__ = ["WikiPageSelector"]

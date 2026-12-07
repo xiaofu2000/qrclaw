@@ -10,7 +10,9 @@ from uuid import uuid4
 
 import pytest
 
-from qrclaw.agent import run_sub_agent, set_workspace
+from qrclaw.run_context import set_workspace
+
+from qrclaw.agent import run_sub_agent
 from qrclaw.sandbox import SandboxConfig, sandbox_manager
 from qrclaw.sandbox.config import AgentConfig, config_manager
 from qrclaw.tools.shell import run_shell
@@ -80,5 +82,5 @@ def test_real_subtasks_use_unique_containers_and_clean_failures(monkeypatch):
                 with pytest.raises(RuntimeError, match="child failed"):
                     run_sub_agent("test", parent, "step-1", sandbox_policy_agent_id="docker-test-policy")
         assert len(set(runtime_ids)) == 2
-        assert not sandbox_manager.list_sandboxes()
+        assert not sandbox_manager._containers
         assert all(not sandbox_manager._get_container_mgr().exists(container) for container in containers)

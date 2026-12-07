@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import re
-from typing import Iterable, Sequence, TypeVar
+from typing import Generic, Iterable, Sequence, TypeVar
 
 T = TypeVar("T")
 
@@ -55,7 +55,7 @@ class QueryToken:
 
 
 @dataclass(frozen=True)
-class RankedItem[T]:
+class RankedItem(Generic[T]):
     """排序结果条目。"""
 
     item: T

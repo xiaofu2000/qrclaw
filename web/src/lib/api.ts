@@ -1,9 +1,5 @@
-import type { SessionDetail, SessionEvent, SessionSummary } from './types'
-import type {
-  WikiDetail, WikiDraft, WikiDream, WikiDreamApplyPreview, WikiDreamList,
-  WikiDreamPageDetail, WikiDreamPageList, WikiDreamTranscript, WikiHistoryDetail,
-  WikiHistoryList, WikiLintReport, WikiPageList, WikiStatus, WikiStoreVersionList,
-} from '../features/memory/types'
+import type { Attachment, SessionDetail, SessionEvent, SessionSummary } from './types'
+import type { WikiDetail, WikiDraft, WikiLintReport, WikiPageList, WikiRemovedPage, WikiStatus, WikiStoreRestoreResult, WikiStoreVersion } from '../features/memory/types'
 
 const baseUrl = import.meta.env.VITE_QRCLAW_API_BASE_URL ?? (import.meta.env.DEV ? '/api' : '')
 
@@ -56,8 +52,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
-const sessionPath = (sessionId: string) => `/v1/sessions/${encodeURIComponent(sessionId)}`
-const jsonBody = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+export const sessionPath = (sessionId: string) => `/v1/sessions/${encodeURIComponent(sessionId)}`
+export const jsonBody = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 /** 客户端已缓存的同一历史版本的长度；带上后服务端只返回新增的消息和事件。 */
 export type SessionCursor = { historyVersion: number; messages: number; events: number }
@@ -106,6 +102,8 @@ export type SystemConfigResponse = {
     min_turns: number
     idle_seconds: number
     cooldown_seconds: number
+    dream_schedule_enabled: boolean
+    dream_schedule_time: string
   }
   search: {
     has_tavily_api_key: boolean
@@ -151,6 +149,8 @@ export type SystemConfigPatch = {
     min_turns: number
     idle_seconds: number
     cooldown_seconds: number
+    dream_schedule_enabled: boolean
+    dream_schedule_time: string
   }>
   search?: Partial<{
     tavily_api_key: string | null
@@ -171,7 +171,7 @@ export type McpToolBrief = { name: string; description: string }
 export type McpServerStatus = {
   label: string
   transport: string
-  status: 'connected' | 'failed' | 'disabled' | 'not_connected'
+  status: 'connected' | 'connecting' | 'failed' | 'disabled' | 'not_connected'
   error: string | null
   description?: string
   tool_count: number
@@ -181,7 +181,7 @@ export type McpServerStatus = {
 export type McpStatusResponse = {
   enabled: boolean
   configured_enabled: boolean | null
-  status: 'connected' | 'not_connected' | 'failed' | 'disabled'
+  status: 'connected' | 'connecting' | 'not_connected' | 'failed' | 'disabled'
   error: string | null
   total_servers: number
   connected_servers: number
@@ -225,6 +225,10 @@ export function createApiClient() {
   const scopedWikiRequest = <T>(path: string, init?: RequestInit) => scopedRequest<T>(`/v1/wiki${path}`, init)
 
   return {
+    /** 供各功能在自己目录的 xxxApi.ts 里调用 JSON 接口：自动拼接地址、带工作空间头，失败时抛出带 status 的错误。 */
+    request: scopedRequest,
+    /** 上传、下载等非 JSON 场景用的原始 fetch：自动拼接地址并带工作空间头，响应由调用方自行处理。 */
+    fetchRaw(path: string, init?: RequestInit) { return fetch(`${baseUrl}${path}`, withWorkspace(init)) },
     /** 分页读取记忆摘要，网络取消不重复提交写入。 */
     listWikiPages(query: string, offset = 0, signal?: AbortSignal) {
       return scopedWikiRequest<WikiPageList>(`/pages?q=${encodeURIComponent(query)}&offset=${offset}&limit=20`, { signal })
@@ -250,63 +254,19 @@ export function createApiClient() {
     repairWikiPage(name: string) {
       return scopedWikiRequest<WikiDetail>(`/pages/${encodeURIComponent(name)}/repair`, { method: 'POST' })
     },
-    /** 读取单页历史版本列表与指定快照，支持按用户确认语义单页回滚。 */
-    listPageHistory(name: string, signal?: AbortSignal) {
-      return scopedWikiRequest<WikiHistoryList>(`/pages/${encodeURIComponent(name)}/history`, { signal })
+    /** 从历史版本恢复页面；currentRevision 是界面看到的当前版本，已删除页面传 null。 */
+    restoreWikiVersion(name: string, revision: number, currentRevision: number | null) {
+      return scopedWikiRequest<WikiDetail>(`/pages/${encodeURIComponent(name)}/restore`, jsonBody('POST', { revision, current_revision: currentRevision }))
     },
-    getPageHistoryVersion(name: string, revision: number, signal?: AbortSignal) {
-      return scopedWikiRequest<WikiHistoryDetail>(`/pages/${encodeURIComponent(name)}/history/${revision}`, { signal })
-    },
-    restoreWikiPage(name: string, revision: number, currentRevision?: number) {
-      return scopedWikiRequest<WikiDetail>(`/pages/${encodeURIComponent(name)}/restore`, jsonBody('POST', {
-        revision, ...(currentRevision !== undefined ? { current_revision: currentRevision } : {}),
-      }))
-    },
-    /** 整库归档版本查询与整体回退。 */
-    listStoreVersions(signal?: AbortSignal) {
-      return scopedWikiRequest<WikiStoreVersionList>('/store-versions', { signal })
-    },
-    restoreStoreVersion(versionId: string) {
-      return scopedWikiRequest<{ restored_version: string; archived_version: string; page_count: number }>(
-        `/store-versions/${encodeURIComponent(versionId)}/restore`, { method: 'POST' },
-      )
-    },
-    /** 记忆做梦（整理）：创建、查询、新库浏览、过程回看、取消、切换与放弃归档。 */
-    createWikiDream(payload: { session_ids?: string[] | null; instructions?: string } = {}) {
-      return scopedWikiRequest<WikiDream>('/dreams', jsonBody('POST', payload))
-    },
-    listWikiDreams(limit = 20, includeArchived = false, signal?: AbortSignal) {
-      return scopedWikiRequest<WikiDreamList>(`/dreams?limit=${limit}&include_archived=${includeArchived}`, { signal })
-    },
-    getWikiDream(dreamId: string, signal?: AbortSignal) {
-      return scopedWikiRequest<WikiDream>(`/dreams/${encodeURIComponent(dreamId)}`, { signal })
-    },
-    listWikiDreamPages(dreamId: string, query = '', signal?: AbortSignal) {
-      return scopedWikiRequest<WikiDreamPageList>(`/dreams/${encodeURIComponent(dreamId)}/pages?q=${encodeURIComponent(query)}`, { signal })
-    },
-    getWikiDreamPage(dreamId: string, name: string, signal?: AbortSignal) {
-      return scopedWikiRequest<WikiDreamPageDetail>(
-        `/dreams/${encodeURIComponent(dreamId)}/pages/${encodeURIComponent(name)}`, { signal },
-      )
-    },
-    getWikiDreamTranscript(dreamId: string, offset = 0, limit = 50, signal?: AbortSignal) {
-      return scopedWikiRequest<WikiDreamTranscript>(
-        `/dreams/${encodeURIComponent(dreamId)}/transcript?offset=${offset}&limit=${limit}`, { signal },
-      )
-    },
-    cancelWikiDream(dreamId: string) {
-      return scopedWikiRequest<WikiDream>(`/dreams/${encodeURIComponent(dreamId)}/cancel`, { method: 'POST' })
-    },
-    previewApplyWikiDream(dreamId: string, signal?: AbortSignal) {
-      return scopedWikiRequest<WikiDreamApplyPreview>(`/dreams/${encodeURIComponent(dreamId)}/apply-preview`, { signal })
-    },
-    applyWikiDream(dreamId: string, carryOver = true) {
-      return scopedWikiRequest<{ applied: boolean; dream_id: string; archived_version: string; page_count: number }>(
-        `/dreams/${encodeURIComponent(dreamId)}/apply`, jsonBody('POST', { carry_over: carryOver }),
-      )
-    },
-    archiveWikiDream(dreamId: string) {
-      return scopedWikiRequest<WikiDream>(`/dreams/${encodeURIComponent(dreamId)}/archive`, { method: 'POST' })
+    /** 已不在记忆库、但还能恢复的页面。 */
+    listRemovedWikiPages(signal?: AbortSignal) { return scopedWikiRequest<{ items: WikiRemovedPage[] }>('/removed', { signal }) },
+    /** 整库版本列表，新的在前。 */
+    listWikiStoreVersions(signal?: AbortSignal) { return scopedWikiRequest<{ items: WikiStoreVersion[] }>('/store-versions', { signal }) },
+    /** 把当前整个记忆库保存成一个版本。 */
+    createWikiStoreVersion(reason: string) { return scopedWikiRequest<WikiStoreVersion>('/store-versions', jsonBody('POST', { reason })) },
+    /** 整库退回；服务端会先自动保存当前库。 */
+    restoreWikiStoreVersion(id: string) {
+      return scopedWikiRequest<WikiStoreRestoreResult>(`/store-versions/${encodeURIComponent(id)}/restore`, { method: 'POST' })
     },
     health() { return scopedRequest<{ status: string }>('/health') },
     listSessions() { return scopedRequest<SessionSummary[]>('/v1/sessions') },
@@ -335,8 +295,27 @@ export function createApiClient() {
         `${sessionPath(sessionId)}/cancel`, { method: 'POST' },
       )
     },
+    /** 上传一个附件：请求体就是文件原始字节，返回写入消息的附件引用；失败时抛出服务端的中文原因。 */
+    async uploadAttachment(sessionId: string, file: Blob & { name?: string }, signal?: AbortSignal) {
+      const response = await fetch(`${baseUrl}${sessionPath(sessionId)}/files?name=${encodeURIComponent(file.name ?? '')}`, withWorkspace({
+        method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file, signal,
+      }))
+      if (!response.ok) throw Object.assign(new Error(await responseError(response)), { status: response.status })
+      return response.json() as Promise<Attachment>
+    },
+    /** 读取附件内容；<img src> 带不了工作空间请求头，所以取成 Blob 再生成本地地址。 */
+    async fetchAttachment(sessionId: string, fileId: string, signal?: AbortSignal) {
+      const response = await fetch(`${baseUrl}${sessionPath(sessionId)}/files/${encodeURIComponent(fileId)}`, withWorkspace({ signal }))
+      if (!response.ok) throw Object.assign(new Error(await responseError(response)), { status: response.status })
+      return response.blob()
+    },
+    /** 移除还没发送的附件。 */
+    deleteAttachment(sessionId: string, fileId: string) {
+      return scopedRequest<{ deleted: boolean }>(`${sessionPath(sessionId)}/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' })
+    },
     /** 提交一次流式聊天；连接中断只报错，不重发可能已经执行的任务。 */
-    async chatStream(sessionId: string, content: string, onDelta: (delta: string) => void, onReady?: () => void, editMessageId?: string, planEnabled = false) {
+    async chatStream(sessionId: string, content: string, onDelta: (delta: string) => void, onReady?: () => void, editMessageId?: string, planEnabled = false,
+      attachmentIds?: string[]) {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (workspaceId) headers['X-QRClaw-Workspace'] = workspaceId
       const response = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -344,7 +323,8 @@ export function createApiClient() {
         headers,
         body: JSON.stringify({ model: 'qrclaw-agent', session_id: sessionId,
           messages: [{ role: 'user', content }], stream: true, plan_enabled: planEnabled,
-          ...(editMessageId ? { edit_message_id: editMessageId } : {}) }),
+          ...(editMessageId ? { edit_message_id: editMessageId } : {}),
+          ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}) }),
       })
       if (!response.ok) throw new Error(await responseError(response))
       onReady?.()
@@ -413,3 +393,6 @@ export function createApiClient() {
     },
   }
 }
+
+/** 各功能模块声明依赖时使用，例如 Pick<ApiClient, 'request' | 'fetchRaw'>。 */
+export type ApiClient = ReturnType<typeof createApiClient>

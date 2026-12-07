@@ -17,6 +17,8 @@ Wiki Selector - 基于 LLM 的 Wiki Page 智能选择器
 
 from __future__ import annotations
 
+import json
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -27,17 +29,13 @@ from qrclaw.memory.wiki.selection.schemas import (
     SelectedPage,
     SelectionResult,
 )
-from qrclaw.llm import chat
+from qrclaw.llm_service import get_llm_service
 from qrclaw.logger import get_logger
 
 logger = get_logger("qrclaw.memory.wiki.selector")
 
 # 默认保留的对话轮数
 DEFAULT_CONVERSATION_ROUNDS = 3
-
-# 过滤工具调用的角色
-TOOL_ROLES = {"tool", "assistant"}  # assistant 可能包含 tool_calls
-
 
 def _format_conversation_history(
     messages: list[dict],
@@ -161,11 +159,9 @@ class WikiPageSelector:
         logger.debug(f"WikiPageSelector 调用 LLM，conversation_history 长度: {len(conversation_history)}")
 
         try:
-            response = chat([
+            response_text = get_llm_service().chat([
                 {"role": "user", "content": prompt},
-            ])
-            # llm.chat 可能返回 LLMResponse 或 str，统一处理
-            response_text = response.content if hasattr(response, 'content') else str(response)
+            ]).content
         except Exception as e:
             logger.error(f"WikiPageSelector LLM 调用失败: {e}", exc_info=True)
             return SelectionResult(selected=[], reasoning=f"LLM 调用失败: {e}")
@@ -179,9 +175,6 @@ class WikiPageSelector:
 
         尝试 JSON 解析，失败时返回空结果。
         """
-        import json
-        import re
-
         # 清理响应文本，提取 JSON
         # 常见格式: ```json\n{...}\n``` 或直接是 {...}
         json_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", response)

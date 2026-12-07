@@ -17,6 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 import qrclaw.agent as agent_mod
+from qrclaw import run_context
 from qrclaw.graph.nodes.memory_extraction import MemoryExtractionNode
 from qrclaw.graph.nodes.router import RouterNode
 from qrclaw.graph.runner import GraphRunner
@@ -97,9 +98,9 @@ def isolated_eval_workspace(agent_id: str = "default"):
     """为单条评测用例创建完全隔离的临时 QRCLAW_HOME 与 Workspace，运行后彻底释放后台资源。"""
     prev_home = os.environ.get("QRCLAW_HOME")
     prev_auto_title = os.environ.get("QRCLAW_AUTO_TITLE")
-    prev_session = agent_mod.get_session()
-    prev_workspace = agent_mod.get_workspace()
-    prev_extractor = agent_mod.get_extractor()
+    prev_session = run_context.get_session()
+    prev_workspace = run_context.get_workspace()
+    prev_extractor = run_context.get_extractor()
     prev_ctx = getattr(ctx_manager_mod._thread_local, "ctx", None)
 
     tmp_base = "/tmp" if os.path.isdir("/tmp") else None
@@ -117,13 +118,13 @@ def isolated_eval_workspace(agent_id: str = "default"):
             wiki._repair_worker.close()
         filesystem.clear_read_tracker()
         reset_wiki_reads()
-        agent_mod.set_workspace(workspace)
+        run_context.set_workspace(workspace)
 
         try:
             yield tmp_path, workspace, wiki
         finally:
             try:
-                agent_mod._runner.react_loop.stop_memory_extractions(workspace)
+                agent_mod.stop_memory_extractions(workspace)
             except Exception:
                 pass
             if wiki._repair_worker is not None:
@@ -133,9 +134,9 @@ def isolated_eval_workspace(agent_id: str = "default"):
                     pass
             filesystem.clear_read_tracker()
             reset_wiki_reads()
-            agent_mod.set_session(prev_session)
-            agent_mod.set_workspace(prev_workspace)
-            agent_mod.register_extractor(prev_extractor)
+            run_context.set_session(prev_session)
+            run_context.set_workspace(prev_workspace)
+            run_context.register_extractor(prev_extractor)
             ctx_manager_mod._thread_local.ctx = prev_ctx
             if prev_home is None:
                 os.environ.pop("QRCLAW_HOME", None)
@@ -165,7 +166,7 @@ def _seed_session(workspace: Workspace, messages: list[dict], session_id: str = 
     for msg in messages:
         session.add(dict(msg))
     session.ensure_saved()
-    agent_mod.set_session(session)
+    run_context.set_session(session)
     return session
 
 
@@ -560,7 +561,7 @@ class EvalRunner:
             auto_ready_before = node.should_extract()
             pending_before = node.get_pending_count()
 
-            agent_mod.register_extractor(node)
+            run_context.register_extractor(node)
             tool_reply = write_wiki_page(data["explicit_content"])
             pending_after = node.get_pending_count()
             pages = wiki.list_pages()
@@ -1006,7 +1007,7 @@ class EvalRunner:
                 _fast_extraction_config(minimum_turns=10, minimum_message_tokens_to_init=99999, idle_seconds=300),
                 session=session,
             )
-            agent_mod.register_extractor(node)
+            run_context.register_extractor(node)
 
             with (
                 patch.object(compressor, "_MODEL_MAX_TOKENS", 2000),

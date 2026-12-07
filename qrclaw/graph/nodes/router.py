@@ -20,6 +20,7 @@ from qrclaw.cancellation import TaskCancelledError, check_cancelled
 from qrclaw.prompts import ROUTE_INSTRUCTION
 from qrclaw.providers.litellm_provider import LiteLLMProvider
 from qrclaw.llm_service import get_llm_service
+from qrclaw import trace
 from qrclaw.memory.context.runtime.manager import get_context_manager
 from qrclaw.graph.nodes.wiki_query import WikiQueryNode
 from qrclaw.logger import get_logger
@@ -94,7 +95,7 @@ class RouterNode:
             kwargs["response_model"] = RouteSchema
             kwargs["max_retries"] = 3
 
-            result: RouteSchema = client.chat.completions.create(**kwargs)
+            result: RouteSchema = trace.record_structured("router", "路由判断", kwargs, client.chat.completions.create)
 
             logger.debug(f"Router thought: {result.thought}")
 
@@ -145,7 +146,7 @@ def _query_wiki_context(goal: str, messages: list[dict]) -> str:
         格式化后的 Wiki 正文内容，无相关内容时返回空字符串
     """
     # 延迟导入避免循环依赖
-    from qrclaw.agent import get_workspace
+    from qrclaw.run_context import get_workspace
 
     try:
         workspace = get_workspace()

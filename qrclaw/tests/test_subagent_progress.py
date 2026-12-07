@@ -1,13 +1,14 @@
 """父子 Agent 会话关联、实时过程和失败恢复。"""
 
 from threading import Event, Thread
-from time import sleep
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from qrclaw.agent import run_sub_agent, set_session, set_workspace
+from qrclaw.run_context import set_session, set_workspace
+
+from qrclaw.agent import run_sub_agent
 from qrclaw.memory.context.session import Session, SessionEvent
 from qrclaw.server.app import create_app
 from qrclaw.subagent_progress import (
@@ -84,13 +85,25 @@ def test_child_progress_stream_and_parent_card_survive_refresh(temp_dir):
     child.add({"role": "tool", "content": "文件正文"})
     append_sub_agent_text(child_id, "读取中")
 
+    # 子任务的结束时机由事件流决定，不按固定等待时间：
+    # 删除请求一定落在子任务运行中，事件流的第一轮也一定读到运行中的实时文字。
+    stream_open = Event()
+
+    def watched_snapshot(session_id, sessions_dir=None):
+        """服务端首次读取子会话快照（即子会话事件流已开始）后，放行子任务结束。"""
+        snapshot = sub_agent_snapshot(session_id, sessions_dir)
+        if session_id == child_id:
+            stream_open.set()
+        return snapshot
+
     def finish():
-        sleep(0.3)
+        stream_open.wait(timeout=10)
         record_sub_agent_end(workspace.sessions_dir, parent.session_id, child_id, "completed")
 
     worker = Thread(target=finish)
     worker.start()
-    with TestClient(create_app(workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+    with patch("qrclaw.server.routes.sub_agent_snapshot", watched_snapshot), \
+         TestClient(create_app(workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         assert client.get(f"/v1/sessions/{parent.session_id}").json()["active_subagents"] is True
         assert client.delete(f"/v1/sessions/{parent.session_id}").status_code == 409
         live = client.get(f"/v1/sessions/{child_id}/events/stream")

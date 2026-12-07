@@ -14,8 +14,6 @@ import pytest
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from io import StringIO
-from rich.console import Console
 
 from qrclaw.memory.wiki.wiki_memory import WikiMemory
 from qrclaw.memory.context.session import Session
@@ -24,7 +22,7 @@ from qrclaw.memory.context.runtime.manager import (
     init_context_manager,
     get_context_manager,
 )
-from qrclaw.graph.nodes.router import RouteResult, Plan, PlanStep
+from qrclaw.graph.nodes.router import Plan, PlanStep
 from qrclaw.graph.nodes.wiki_query import WikiQueryNode, WikiQueryResult
 from qrclaw.workspace import Workspace
 
@@ -102,9 +100,9 @@ class TestWikiQueryIntegration:
         )
 
         assert isinstance(result, WikiQueryResult)
-        assert result.page_count > 0, f"应该召回至少一个页面，实际: {result.page_count}"
+        assert len(result.pages) > 0, f"应该召回至少一个页面，实际: {len(result.pages)}"
         assert "QRClaw" in result.injected_context, "召回内容应包含 QRClaw"
-        print(f"\n✅ WikiQueryNode 召回 {result.page_count} 个页面")
+        print(f"\n✅ WikiQueryNode 召回 {len(result.pages)} 个页面")
         print(f"内容预览:\n{result.injected_context[:200]}...")
 
     def test_wiki_query_node_no_match(self, wiki, temp_memory_dir):
@@ -117,7 +115,7 @@ class TestWikiQueryIntegration:
             messages=[],
         )
 
-        assert result.is_empty, "无匹配时 is_empty 应为 True"
+        assert not result.pages, "无匹配时 pages 应为空"
         assert result.injected_context == "", "无匹配时应返回空字符串"
 
     def test_wiki_select_relevant_pages(self, wiki):
@@ -194,7 +192,6 @@ class TestWikiQueryIntegration:
         ctx = get_context_manager()
 
         # 4. 模拟 plan 设置（模拟 Router 设置 plan 后调用 Wiki 查询）
-        from qrclaw.graph.nodes.router import PlanStep, Plan
         steps = [PlanStep(id="1", description="步骤1", depends_on=[])]
         plan = Plan(goal="测试 Wiki 集成", steps=steps, project_path="/test/project")
         ctx.set_plan(plan.goal, plan.steps, plan.project_path)
@@ -203,7 +200,7 @@ class TestWikiQueryIntegration:
         from qrclaw.graph.nodes.router import _query_wiki_context
 
         # Mock get_workspace（在 qrclaw.agent 模块中）
-        with patch('qrclaw.agent.get_workspace') as mock_get_ws:
+        with patch('qrclaw.run_context.get_workspace') as mock_get_ws:
             mock_get_ws.return_value = mock_workspace
 
             wiki_context = _query_wiki_context(

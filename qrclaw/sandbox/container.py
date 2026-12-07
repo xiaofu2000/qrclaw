@@ -11,17 +11,9 @@ from dataclasses import dataclass
 
 from qrclaw.logger import get_logger
 from .config import MountConfig
+from .validator import PathValidationError, validate_mount_path
 
 logger = get_logger("qrclaw.sandbox.container")
-
-
-@dataclass
-class ContainerInfo:
-    """容器信息"""
-    container_id: str
-    container_name: str
-    status: str
-    image: str
 
 
 @dataclass
@@ -36,6 +28,23 @@ class ExecResult:
 class ContainerError(Exception):
     """容器操作异常"""
     pass
+
+
+def run_timed(args, timeout: float, **kwargs) -> ExecResult:
+    """运行子进程并记录耗时；超时异常由调用方转换成各自的提示。"""
+    start_time = time.time()
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, **kwargs)
+    return ExecResult(
+        exit_code=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        duration=time.time() - start_time,
+    )
+
+
+def _docker(*args: str, timeout: float) -> subprocess.CompletedProcess:
+    """执行一条 docker 子命令，捕获文本输出。"""
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
 
 
 class ContainerConfig:
@@ -68,12 +77,7 @@ class ContainerManager:
     def _check_docker(self):
         """检查 Docker 是否可用"""
         try:
-            result = subprocess.run(
-                ["docker", "--version"],
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
+            result = _docker("--version", timeout=5)
             if result.returncode != 0:
                 raise ContainerError("Docker 未正确安装或未运行")
             logger.debug(f"Docker 版本: {result.stdout.strip()}")
@@ -145,10 +149,7 @@ class ContainerManager:
     def start(self, container_id: str) -> bool:
         """启动容器"""
         try:
-            result = subprocess.run(
-                ["docker", "start", container_id],
-                capture_output=True, text=True, timeout=30
-            )
+            result = _docker("start", container_id, timeout=30)
             if result.returncode != 0:
                 raise ContainerError(f"启动容器失败: {result.stderr}")
             logger.info(f"容器已启动: {container_id[:12]}")
@@ -173,26 +174,15 @@ class ContainerManager:
         
         args.extend([container_id, "sh", "-c", command])
         
-        start_time = time.time()
-        
         try:
-            result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-            return ExecResult(
-                exit_code=result.returncode,
-                stdout=result.stdout,
-                stderr=result.stderr,
-                duration=time.time() - start_time,
-            )
+            return run_timed(args, timeout)
         except subprocess.TimeoutExpired:
             raise ContainerError(f"命令执行超时（{timeout}s）")
     
     def stop(self, container_id: str, timeout: int = 10) -> bool:
         """停止容器"""
         try:
-            result = subprocess.run(
-                ["docker", "stop", "-t", str(timeout), container_id],
-                capture_output=True, text=True, timeout=timeout + 10
-            )
+            result = _docker("stop", "-t", str(timeout), container_id, timeout=timeout + 10)
             return result.returncode == 0
         except Exception:
             return False
@@ -200,11 +190,7 @@ class ContainerManager:
     def remove(self, container_id: str, force: bool = False) -> bool:
         """删除容器"""
         try:
-            args = ["docker", "rm"]
-            if force:
-                args.append("-f")
-            args.append(container_id)
-            result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+            result = _docker("rm", *(["-f"] if force else []), container_id, timeout=30)
             return result.returncode == 0
         except Exception:
             return False
@@ -212,16 +198,10 @@ class ContainerManager:
     def exists(self, container_id: str) -> bool:
         """检查容器是否存在"""
         try:
-            result = subprocess.run(
-                ["docker", "inspect", "--format", "{{.Id}}", container_id],
-                capture_output=True, text=True, timeout=10
-            )
+            result = _docker("inspect", "--format", "{{.Id}}", container_id, timeout=10)
             if result.returncode == 0:
                 return True
-            available = subprocess.run(
-                ["docker", "info", "--format", "{{.ServerVersion}}"],
-                capture_output=True, text=True, timeout=10,
-            )
+            available = _docker("info", "--format", "{{.ServerVersion}}", timeout=10)
             if available.returncode != 0:
                 raise ContainerError("Docker 不可用，无法确认容器是否已删除")
             return False
@@ -231,35 +211,13 @@ class ContainerManager:
     def is_running(self, container_id: str) -> bool:
         """检查容器是否运行"""
         try:
-            result = subprocess.run(
-                ["docker", "inspect", "--format", "{{.State.Status}}", container_id],
-                capture_output=True, text=True, timeout=10
-            )
+            result = _docker("inspect", "--format", "{{.State.Status}}", container_id, timeout=10)
             return result.returncode == 0 and result.stdout.strip() == "running"
         except Exception:
             return False
     
-    def cleanup_exited(self) -> int:
-        """清理已退出的沙箱容器"""
-        try:
-            result = subprocess.run(
-                ["docker", "ps", "-a", "--filter", "label=qrclaw.sandbox=1",
-                 "--filter", "status=exited", "--filter", "status=dead",
-                 "--format", "{{.ID}}"],
-                capture_output=True, text=True, timeout=10
-            )
-            ids = result.stdout.strip().split("\n")
-            cleaned = 0
-            for cid in ids:
-                if cid and self.remove(cid):
-                    cleaned += 1
-            return cleaned
-        except Exception:
-            return 0
-    
     def _validate_mount_path(self, host_path: str):
         """验证挂载路径"""
-        from .validator import validate_mount_path, PathValidationError
         try:
             validate_mount_path(host_path)
         except PathValidationError as e:

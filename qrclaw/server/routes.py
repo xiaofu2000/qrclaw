@@ -13,7 +13,8 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 from rich.console import Console
 
-from qrclaw.agent import run as run_agent
+from qrclaw import attachments
+from qrclaw.agent import get_memory_integration, run as run_agent
 from qrclaw.cancellation import (
     CancelToken,
     TaskCancelledError,
@@ -29,7 +30,9 @@ from qrclaw.tools.spawn_agent import cancel_tasks_for_session
 from qrclaw.workspace import Workspace
 from qrclaw.logger import get_logger
 
+from .errors import http_errors
 from .schemas import (
+    MODEL_ID,
     ChatCompletionRequest,
     ChatMessage,
     CreateSessionRequest,
@@ -37,37 +40,89 @@ from .schemas import (
     SessionDetail,
     SessionSummary,
 )
-from .session_service import SessionService
+from .session_service import SessionService, reload_session, session_file
 from .session_titles import schedule_title
+from .wiki_routes import build_wiki_router
+from .trace_routes import build_trace_router
+from .upload_routes import build_upload_router
+from .session_search_routes import build_session_search_router
+from .scheduler_routes import build_scheduler_router
 
-MODEL_ID = "qrclaw-agent"
 logger = get_logger("qrclaw.server.routes")
 # 同时执行的对话数上限，超出的请求显示「等待执行」。每次运行的会话、工作空间、上下文和记忆节点都按线程隔离，
 # 同一会话不会并发（见 chat_completions 里的 runs 检查），上限只用来避免同时向模型发出过多请求。
 _run_slots = BoundedSemaphore(MAX_CONCURRENT_RUNS)
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+SESSION_MISSING = {FileNotFoundError: (404, "会话不存在")}
+IMAGE_HINT = "对话中包含图片，当前模型可能不支持图片输入；可以换用支持图片的模型，或新建对话后重试"
+
+
+def _sse(data: Any, *, event: str | None = None, event_id: int | None = None) -> str:
+    """组装一帧 SSE 文本，正文按 JSON 输出且保留中文。"""
+    head = (f"id: {event_id}\n" if event_id is not None else "") + (f"event: {event}\n" if event else "")
+    return f"{head}data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _latest_user_message(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((message for message in reversed(messages) if message.get("role") == "user"), None)
+
+
+def _latest_user_uuid(messages: list[dict[str, Any]]) -> str | None:
+    latest = _latest_user_message(messages)
+    return latest.get("uuid") if latest is not None else None
+
+
+def _user_message(content: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
+    """会话里的用户消息：content 保持字符串，附件只存引用。"""
+    return {"role": "user", "content": content, **({"attachments": refs} if refs else {})}
+
+
+def _with_image_hint(message: str, messages: list[dict[str, Any]]) -> str:
+    """对话里有图片时，在失败原因后补一句可能的原因；没有图片时原样返回。"""
+    if IMAGE_HINT in message or not attachments.has_images(messages):
+        return message
+    return f"{message}（{IMAGE_HINT}）"
 
 
 def build_router(workspace: Workspace) -> APIRouter:
     router = APIRouter()
     service = SessionService(workspace)
-    from .wiki_routes import build_wiki_router
     router.include_router(build_wiki_router(workspace))
+    # 各功能的接口写在各自的文件里；这些路由先于下面的 /v1/sessions/{session_id} 注册。
+    router.include_router(build_trace_router(workspace))
+    router.include_router(build_upload_router(workspace))
+    router.include_router(build_session_search_router(workspace))
+    router.include_router(build_scheduler_router(workspace))
     runs: dict[str, str] = {}
     failures: dict[str, str] = {}
     run_done_events: dict[str, Event] = {}
     status_lock = RLock()
 
+    def run_status(session_id: str) -> str:
+        """调用方持 status_lock；主任务结束但子任务仍在输出时也算运行中。"""
+        running_child = sub_agent_snapshot(session_id, workspace.sessions_dir) is not None
+        return runs.get(session_id, "running" if running_child else "idle")
+
+    def is_busy(session_id: str) -> bool:
+        """主任务排队或运行中，或仍有子任务。"""
+        return (session_id in runs or sub_agent_snapshot(session_id, workspace.sessions_dir) is not None
+                or has_active_sub_agents(session_id, workspace.sessions_dir))
+
     def with_status(detail: dict[str, Any]) -> dict[str, Any]:
         with status_lock:
-            running_child = sub_agent_snapshot(detail["id"], workspace.sessions_dir) is not None
-            return {**detail, "run_status": runs.get(detail["id"], "running" if running_child else "idle"),
+            return {**detail, "run_status": run_status(detail["id"]),
                     "active_subagents": has_active_sub_agents(detail["id"], workspace.sessions_dir),
                     "run_error": failures.get(detail["id"])}
 
     def ensure_session_idle(session_id: str) -> None:
         """修改会话历史前确认主任务和子任务都已结束。"""
-        if session_id in runs or sub_agent_snapshot(session_id, workspace.sessions_dir) or has_active_sub_agents(session_id, workspace.sessions_dir):
+        if is_busy(session_id):
             raise HTTPException(status_code=409, detail="会话仍在执行任务，暂时不能修改")
+
+    def saved_session(session_id: str):
+        """读取已保存的会话，不存在时返回 404。"""
+        with http_errors(SESSION_MISSING):
+            return service.get_saved_session(session_id)
 
     @router.get("/health")
     def health() -> dict[str, str]:
@@ -105,9 +160,7 @@ def build_router(workspace: Workspace) -> APIRouter:
         """读取会话；带上已有的历史版本和长度时只返回新增部分，避免运行中反复下载整份会话。"""
         # 避免返回旧内容和刚完成的 idle 状态，让页面误以为结果已完整。
         with status_lock:
-            session = service.get_session(session_id)
-            if not session._path.exists():
-                raise HTTPException(status_code=404, detail="会话不存在")
+            session = saved_session(session_id)
             return with_status(service.describe_session(session, messages_from=messages_from, events_from=events_from,
                                                         history_version=history_version))
 
@@ -119,10 +172,8 @@ def build_router(workspace: Workspace) -> APIRouter:
             raise HTTPException(status_code=400, detail="会话标题不能为空")
         with status_lock:
             session = service.get_session(session_id)
-            try:
+            with http_errors(SESSION_MISSING):
                 session.set_title(title)
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="会话不存在") from exc
             return with_status(service.describe_session(session))
 
     @router.delete("/v1/sessions/{session_id}/messages/{message_id}", response_model=SessionDetail)
@@ -131,12 +182,12 @@ def build_router(workspace: Workspace) -> APIRouter:
         with status_lock:
             ensure_session_idle(session_id)
             session = service.get_session(session_id)
-            try:
+            latest = _latest_user_message(session.messages)
+            removed_files = attachments.referenced_ids([latest]) if latest is not None and latest.get("uuid") == message_id else set()
+            with http_errors({**SESSION_MISSING, ValueError: 409}):
                 service.rewrite_latest_user_turn(session, message_id, None)
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="会话不存在") from exc
-            except ValueError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            # 删掉的消息带的附件文件一并清理；仍被更早消息引用的保留。
+            attachments.delete_attachment_files(workspace, session_id, removed_files - attachments.referenced_ids(session.messages))
             failures.pop(session_id, None)
             return with_status(service.describe_session(session))
 
@@ -145,8 +196,7 @@ def build_router(workspace: Workspace) -> APIRouter:
         """按会话事件序号推送过程状态，断线后可从 after 继续。"""
         if after < -1:
             raise HTTPException(status_code=400, detail="after 必须大于或等于 -1")
-        if not service.get_session(session_id)._path.exists():
-            raise HTTPException(status_code=404, detail="会话不存在")
+        saved_session(session_id)
 
         def events():
             """从已保存事件续发状态，任务结束且事件排空后关闭。"""
@@ -164,28 +214,23 @@ def build_router(workspace: Workspace) -> APIRouter:
                     is_step = status_code(event) in STREAMED_STATUS_CODES
                     if is_step or event.get("kind") in ("tool_status", "subagent", "message_saved", "context_usage", "compression"):
                         visible = {key: event[key] for key in ("kind", "title", "content", "created_at", "meta") if key in event}
-                        yield f'id: {index}\nevent: progress\ndata: {json.dumps(visible, ensure_ascii=False)}\n\n'
+                        yield _sse(visible, event="progress", event_id=index)
                 if child is not None and child["revision"] != live_revision:
                     live_revision = child["revision"]
-                    yield f'event: live_text\ndata: {json.dumps({"text": child["text"]}, ensure_ascii=False)}\n\n'
+                    yield _sse({"text": child["text"]}, event="live_text")
                 if not running:
                     break
                 time.sleep(0.2)
 
-        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
 
     @router.post("/v1/sessions/{session_id}/cancel")
     def cancel_session_api(session_id: str) -> dict[str, Any]:
         """停止指定会话正在排队或运行的任务及关联子任务。"""
         with status_lock:
-            session = service.get_session(session_id)
-            if not session._path.exists():
-                raise HTTPException(status_code=404, detail="会话不存在")
-            current_status = runs.get(session_id)
+            saved_session(session_id)
             done_event = run_done_events.get(session_id)
-            running_child = sub_agent_snapshot(session_id, workspace.sessions_dir) is not None
-            active_subs = has_active_sub_agents(session_id, workspace.sessions_dir)
-            is_active = current_status in ("queued", "running") or running_child or active_subs
+            is_active = is_busy(session_id)
 
         if not is_active:
             return {"cancelled": False, "session_id": session_id, "run_status": "idle"}
@@ -197,8 +242,7 @@ def build_router(workspace: Workspace) -> APIRouter:
         cancel_sub_agents_for_parent(workspace.sessions_dir, session_id)
 
         with status_lock:
-            still_child = sub_agent_snapshot(session_id, workspace.sessions_dir) is not None
-            final_status = runs.get(session_id, "running" if still_child else "idle")
+            final_status = run_status(session_id)
             failures.pop(session_id, None)
         return {"cancelled": True, "session_id": session_id, "run_status": final_status}
 
@@ -217,9 +261,18 @@ def build_router(workspace: Workspace) -> APIRouter:
         """执行一次 Agent 对话；流式请求持续发送标准聊天片段。"""
         user_input = _latest_user_text(request.messages)
         if not user_input:
-            raise HTTPException(status_code=400, detail="messages 中缺少 user 内容")
+            raise HTTPException(status_code=400, detail="请输入文字说明后再发送附件" if request.attachment_ids
+                                else "messages 中缺少 user 内容")
         if request.edit_message_id is not None and not request.session_id:
             raise HTTPException(status_code=400, detail="编辑消息需要指定会话 ID")
+        attachment_refs: list[dict[str, Any]] = []
+        if request.attachment_ids:
+            if not request.session_id:
+                raise HTTPException(status_code=400, detail="发送附件需要指定会话 ID")
+            if request.edit_message_id is not None:
+                raise HTTPException(status_code=400, detail="编辑消息时不能更换附件，原消息的附件会保留")
+            with http_errors({attachments.AttachmentError: 400}):
+                attachment_refs = attachments.resolve_attachments(workspace, request.session_id, request.attachment_ids)
 
         with status_lock:
             if request.session_id in runs:
@@ -228,20 +281,15 @@ def build_router(workspace: Workspace) -> APIRouter:
                 ensure_session_idle(request.session_id)
             session = service.get_session(request.session_id) if request.session_id else service.create_session()
             if request.edit_message_id is not None:
-                if not session._path.exists():
+                if not session_file(session).exists():
                     raise HTTPException(status_code=404, detail="会话不存在")
-                latest_user = next((message for message in reversed(session.messages)
-                                    if message.get("role") == "user"), None)
+                latest_user = _latest_user_message(session.messages)
                 if latest_user is None or latest_user.get("uuid") != request.edit_message_id:
                     raise HTTPException(status_code=409, detail="只能编辑最后一条用户消息，请刷新会话")
-            from qrclaw.agent import _runner
-            memory_integration = _runner.react_loop._get_memory_integration(workspace, session)
+            memory_integration = get_memory_integration(workspace, session)
             # 请求排队期间也有新活动，不能把等待执行误判成会话闲置。
             memory_integration.on_run_start()
-            initial_user_uuid = next(
-                (m.get("uuid") for m in reversed(session.messages) if m.get("role") == "user"),
-                None,
-            )
+            initial_user_uuid = _latest_user_uuid(session.messages)
             token: CancelToken = register_session_token(workspace.sessions_dir, session.session_id)
             done_event = Event()
             run_done_events[session.session_id] = done_event
@@ -249,27 +297,21 @@ def build_router(workspace: Workspace) -> APIRouter:
             failures.pop(session.session_id, None)
         console = Console(file=StringIO(), highlight=False)
 
-        def _finalize_cancelled_session(rewritten: bool, streamed_text: str) -> str:
+        def _finalize_cancelled_session(rewritten: bool, streamed_text: str) -> None:
             """取消任务时补齐未入库的当轮用户消息、部分流式正文，并写入 run_cancelled 事件。"""
-            session._load(strict=False)
-            if not session._path.exists():
-                return ""
+            reload_session(session)
+            if not session_file(session).exists():
+                return
             if request.edit_message_id is not None:
                 if not rewritten:
                     try:
                         service.rewrite_latest_user_turn(session, request.edit_message_id, user_input)
                     except Exception as exc:
                         logger.warning("取消编辑请求时重写末轮消息失败：%s", exc)
-            else:
-                latest_uuid = next(
-                    (m.get("uuid") for m in reversed(session.messages) if m.get("role") == "user"),
-                    None,
-                )
-                if latest_uuid == initial_user_uuid:
-                    session.add({"role": "user", "content": user_input})
+            elif _latest_user_uuid(session.messages) == initial_user_uuid:
+                session.add(_user_message(user_input, attachment_refs))
 
-            session._load(strict=False)
-            partial_saved = ""
+            reload_session(session)
             if streamed_text:
                 user_idx = next(
                     (i for i in range(len(session.messages) - 1, -1, -1) if session.messages[i].get("role") == "user"),
@@ -291,10 +333,8 @@ def build_router(workspace: Workspace) -> APIRouter:
                 if unsaved.strip():
                     session.add({"role": "assistant", "content": unsaved})
                     session.add_event(SessionEvent(kind="message_saved", title="消息已保存"))
-                    partial_saved = unsaved
 
             session.add_event(status_event("run_cancelled", "任务已由用户停止"))
-            return partial_saved
 
         def execute(on_delta=None):
             """统一维护非流式和流式运行状态，支持排队与执行期随时取消。"""
@@ -330,10 +370,16 @@ def build_router(workspace: Workspace) -> APIRouter:
                         )
                         if request.edit_message_id is not None:
                             kwargs["record_user_message"] = False
+                        if attachment_refs:
+                            kwargs["attachments"] = attachment_refs
                         if on_delta is not None:
                             kwargs["on_delta"] = tracked_delta
                         result = run_agent(**kwargs)
                         token.check()
+                        # 模型调用失败时主循环返回「错误：…」而不抛异常；对话里有图片时按失败处理，让页面显示原因。
+                        if (isinstance(result, str) and result.startswith("错误：") and "LiteLLM" in result
+                                and attachments.has_images(session.messages)):
+                            raise RuntimeError(_with_image_hint(result.removeprefix("错误："), session.messages))
                     finally:
                         if slot_acquired:
                             _run_slots.release()
@@ -351,8 +397,11 @@ def build_router(workspace: Workspace) -> APIRouter:
                     with status_lock:
                         failures.pop(session.session_id, None)
                     raise TaskCancelledError() from exc
+                message = _with_image_hint(str(exc), session.messages)
                 with status_lock:
-                    failures[session.session_id] = str(exc)
+                    failures[session.session_id] = message
+                if message != str(exc):
+                    raise RuntimeError(message) from exc
                 raise
             finally:
                 if token.is_cancelled():
@@ -407,7 +456,7 @@ def build_router(workspace: Workspace) -> APIRouter:
                 payload = {"id": completion_id, "object": "chat.completion.chunk", "created": created,
                            "model": request.model or MODEL_ID,
                            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
-                return f'data: {json.dumps(payload, ensure_ascii=False)}\n\n'
+                return _sse(payload)
 
             def stream():
                 """从后台队列读取正文，结束或断开时停止排队片段。"""
@@ -426,15 +475,14 @@ def build_router(workspace: Workspace) -> APIRouter:
                             yield "data: [DONE]\n\n"
                             break
                         else:
-                            yield f'data: {json.dumps({"error": {"message": value}}, ensure_ascii=False)}\n\n'
+                            yield _sse({"error": {"message": value}})
                             yield "data: [DONE]\n\n"
                             break
                 finally:
                     connected.clear()
 
             return StreamingResponse(stream(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
-                                              "X-QRClaw-Session-ID": session.session_id})
+                                     headers={**SSE_HEADERS, "X-QRClaw-Session-ID": session.session_id})
 
         try:
             content = execute()
@@ -443,24 +491,20 @@ def build_router(workspace: Workspace) -> APIRouter:
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-        content = content or ""
-        created = int(time.time())
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex}",
             "object": "chat.completion",
-            "created": created,
+            "created": int(time.time()),
             "model": request.model or MODEL_ID,
             "session_id": session.session_id,
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": content},
+                    "message": {"role": "assistant", "content": content or ""},
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {
-                **session.run_usage,
-            },
+            "usage": {**session.run_usage},
         }
 
     return router
@@ -474,12 +518,6 @@ def _latest_user_text(messages: list[ChatMessage]) -> str:
         if isinstance(content, str):
             return content.strip()
         if isinstance(content, list):
-            chunks = []
-            for item in content:
-                if isinstance(item, dict):
-                    if item.get("type") == "text":
-                        chunks.append(str(item.get("text") or ""))
-                    elif "text" in item:
-                        chunks.append(str(item.get("text") or ""))
-            return "\n".join(chunks).strip()
+            return "\n".join(str(item.get("text") or "") for item in content
+                             if isinstance(item, dict) and (item.get("type") == "text" or "text" in item)).strip()
     return ""

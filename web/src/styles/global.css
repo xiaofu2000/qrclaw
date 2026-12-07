@@ -380,3 +380,51 @@ input, textarea { caret-color: var(--accent); }
 .tool-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .tool-failed { flex: none; margin-left: auto; color: var(--danger); font-family: inherit; font-size: 13px; }
 .tool-result.failed summary { color: var(--danger); }
+
+/* 附件：输入框里的附件卡片、拖入提示，聊天气泡里的缩略图和查看器。 */
+.composer-box:has(.attach-button) { padding-left: 6px; }
+.composer.dragging .composer-box { border-color: var(--accent); border-style: dashed; background: var(--accent-soft); }
+.attach-button { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; flex-shrink: 0; border: 0; border-radius: 10px; background: transparent; color: var(--muted); }
+.attach-button:hover:not(:disabled) { background: var(--surface-soft); color: var(--ink); }
+.attach-button:disabled { opacity: .5; }
+.composer-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; }
+.attachment-chip { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 280px; padding: 5px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-raised); font-size: 13px; }
+.attachment-chip img, .attachment-chip-icon { width: 36px; height: 36px; flex-shrink: 0; border-radius: 7px; object-fit: cover; }
+.attachment-chip-icon { display: flex; align-items: center; justify-content: center; background: var(--surface-soft); color: var(--muted); }
+.attachment-chip.uploading img { opacity: .6; }
+.attachment-chip.error { border-color: var(--danger); background: var(--danger-soft); }
+.attachment-chip.error .attachment-chip-icon { background: transparent; color: var(--danger); }
+.attachment-chip-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+.attachment-chip-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--ink); }
+.attachment-chip-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.attachment-chip.error .attachment-chip-text span { white-space: normal; color: var(--danger); }
+.attachment-chip > .spin { flex-shrink: 0; color: var(--muted); }
+.attachment-remove { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex-shrink: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+.attachment-remove:hover { background: var(--surface-soft); color: var(--ink); }
+.attachment-hint { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+.message-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: 8px; }
+.attachment-thumb { width: 120px; height: 120px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft); cursor: zoom-in; }
+.attachment-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.attachment-missing { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 100%; font-size: 13px; color: var(--muted); }
+.attachment-file { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 280px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); color: var(--ink); text-align: left; }
+.attachment-file svg { flex-shrink: 0; color: var(--muted); }
+.attachment-thumb:hover, .attachment-file:hover { border-color: var(--accent); }
+.attachment-file-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+.attachment-file-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
+.attachment-file-text span { font-size: 12px; color: var(--muted); }
+.attachment-viewer { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000a; }
+.attachment-viewer-panel { display: flex; flex-direction: column; min-width: min(360px, 100%); max-width: min(960px, 100%); max-height: 100%; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface-raised); box-shadow: 0 12px 40px #0006; }
+.attachment-viewer-head { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--line); }
+.attachment-viewer-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.attachment-viewer-head span { flex-shrink: 0; font-size: 12.5px; color: var(--muted); }
+.attachment-viewer-head button { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin-left: auto; flex-shrink: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+.attachment-viewer-head button:hover { background: var(--surface-soft); color: var(--ink); }
+.attachment-viewer-image { display: block; max-width: 100%; max-height: calc(100vh - 120px); margin: 0 auto; object-fit: contain; }
+.attachment-viewer .attachment-missing { height: 200px; }
+.attachment-viewer-text { margin: 0; padding: 16px; overflow: auto; font-family: var(--mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.attachment-viewer-empty { margin: 0; padding: 32px 16px; text-align: center; color: var(--muted); }
+@media (max-width: 760px) {
+  .attachment-thumb { width: 96px; height: 96px; }
+  .attachment-chip, .attachment-file { max-width: 100%; }
+  .attachment-viewer { padding: 12px; }
+}
