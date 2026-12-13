@@ -1,0 +1,20 @@
+[package]
+name = "qrclaw-desktop"
+version = "0.9.2"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = "2.8"
+
+[dependencies]
+open = "5.4"
+tauri = { version = "2.13", features = ["tray-icon", "custom-protocol"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+
+[profile.release]
+strip = "debuginfo"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

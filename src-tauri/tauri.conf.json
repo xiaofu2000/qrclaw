@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "QRClaw",
+  "version": "0.9.2",
+  "identifier": "com.qrclaw.desktop",
+  "build": {
+    "frontendDist": "boot"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": [],
+      "csp": "default-src 'none'; style-src 'self'; img-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png", "icons/icon.icns"]
+  }
+}
