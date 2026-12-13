@@ -1,0 +1,255 @@
+/* 窗口背景、原型色板和共用业务组件的主题变量。 */
+#qrclaw-studio {
+  --paper:light-dark(#faf9f6,#262624);
+  --rail:light-dark(#f1f0eb,#20201e);
+  --float:light-dark(#fff,#30302d);
+  --input-bg:light-dark(#fff,#343431);
+  --ink:light-dark(#282724,#f0efea);
+  --low:light-dark(#716f69,#aeaca5);
+  --soft-ink:light-dark(#595853,#cccbc5);
+  --faint:light-dark(#85827b,#aaa89f);
+  --stroke:light-dark(#e2e0d9,#42423d);
+  --keyline:light-dark(#d9d6ce,#50504b);
+  --over:light-dark(#e8e6df,#393936);
+  --tint:#cc6644;
+  --brand:light-dark(var(--tint),color-mix(in srgb,var(--tint),#ffdbbb 22%));
+  --kitten:light-dark(color-mix(in srgb,var(--tint),#ff9b63 30%),#ed9065);
+  --navwidth:clamp(205px,22.3vw,258px);
+  --round:21px;
+  --measure:690px;
+  --air:0 1px 3px #201e1710,0 6px 18px #201e1705;
+  --elev:0 10px 30px #1c160f15,0 3px 6px #221d1410;
+  --font:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --book:Georgia,"Times New Roman","Songti SC","STSong","Noto Serif CJK SC","SimSun",serif;
+
+  --canvas: var(--rail);
+  --surface: var(--paper);
+  --surface-raised: var(--float);
+  --surface-soft: var(--over);
+  --ink-2: var(--soft-ink);
+  --strong: var(--ink);
+  --muted: var(--low);
+  --line: var(--stroke);
+  --line-strong: var(--keyline);
+  --accent: var(--brand);
+  --accent-hover: color-mix(in srgb, var(--tint), #411604 15%);
+  --accent-soft: color-mix(in srgb, var(--brand) 14%, var(--paper));
+  --user-bubble: var(--tint);
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--paper);
+  font: 14px/1.5 var(--font);
+  isolation: isolate;
+}
+
+#qrclaw-studio :where(.desktop-ui) button {display:inline-flex;align-items:center;justify-content:center;gap:8px;flex-shrink:0;
+  appearance:none;border:0;padding:0;background:none;border-radius:8px;text-align:left;
+  letter-spacing:inherit;transition:background .14s,color .14s;user-select:none}
+#qrclaw-studio :where(.desktop-ui) button:not(:disabled):hover {background-color:var(--over);color:var(--ink)}
+#qrclaw-studio :where(.desktop-ui) button:disabled {cursor:default}
+#qrclaw-studio :where(.desktop-ui) button:focus-visible {outline:2px solid var(--brand);outline-offset:1px}
+#qrclaw-studio :where(.desktop-ui) .lucide {height:17px;width:17px;display:block;flex:none;stroke-width:1.72;pointer-events:none}
+#qrclaw-studio :where(.desktop-ui) .tiny .lucide,#qrclaw-studio :where(.desktop-ui) .lucide.tiny {height:14px;width:14px}
+#qrclaw-studio .line {display:flex;align-items:center;gap:8px;min-width:0}
+#qrclaw-studio .fill {flex:1;min-width:0}
+#qrclaw-studio .cut {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+#qrclaw-studio .icon {width:32px;height:32px;color:var(--soft-ink);border-radius:9px}
+
+/* 导航和会话标题栏。 */
+#qrclaw-studio .rail {width:var(--navwidth);background:var(--rail);display:flex;flex-direction:column;
+  flex-shrink:0;border-right:1px solid var(--stroke);z-index:4;min-width:0}
+#qrclaw-studio .railhead {height:53px;flex:none;padding:0 13px 0 15px;justify-content:flex-end}
+#qrclaw-studio .railhead .icon {color:var(--low)}
+#qrclaw-studio .topnav {display:grid;gap:2px;padding:11px 11px 0}
+#qrclaw-studio .navrow {width:100%;height:37px;justify-content:flex-start;padding:0 11px;gap:12px;position:relative;font-size:14px}
+#qrclaw-studio .navrow .lucide {width:18px;height:18px;color:var(--soft-ink)}
+#qrclaw-studio .plusdot {display:grid;place-items:center;width:22px;height:22px;margin:0 -2px;border-radius:50%;background:var(--brand)}
+#qrclaw-studio .plusdot .lucide {height:16px;width:16px;stroke-width:2.1;color:#fff}
+#qrclaw-studio .newlabel {font-weight:550}
+#qrclaw-studio .hotkey {font:12px/1.3 var(--font);letter-spacing:.4px;margin-left:auto;color:var(--faint)}
+#qrclaw-studio .navlist {flex:1;overflow:auto;padding:0 11px 8px;scrollbar-width:thin;scrollbar-color:var(--keyline) transparent}
+#qrclaw-studio .subhead {display:flex;align-items:center;padding:23px 11px 8px;color:var(--low);font-size:12px;font-weight:500}
+#qrclaw-studio .chatrow {display:flex;align-items:center;gap:0;width:100%;border-radius:8px;margin:1px 0}
+#qrclaw-studio .chatrow:hover,#qrclaw-studio .chatrow.chosen {background:var(--over)}
+#qrclaw-studio .chatrow button {height:34px;color:var(--soft-ink);font-size:13.5px}
+#qrclaw-studio .chatrow .rowtitle {flex:1;min-width:0;justify-content:flex-start;padding:0 0 0 11px}
+#qrclaw-studio .rowtitle>span {line-height:1.7}
+#qrclaw-studio .chatrow.chosen .rowtitle {color:var(--ink);font-weight:500}
+#qrclaw-studio .dots {color:var(--low);width:29px}
+#qrclaw-studio .dots .lucide-pin {transform:rotate(34deg);width:13px;height:13px}
+#qrclaw-studio .dots .lucide-ellipsis {opacity:0}
+#qrclaw-studio .chatrow:is(:hover,:focus-within,.chosen) .lucide-ellipsis {opacity:1}
+#qrclaw-studio .railfoot {padding:11px 13px;border-top:1px solid var(--stroke)}
+#qrclaw-studio .profile {justify-content:flex-start;padding:5px;gap:10px;flex:1;min-width:0}
+#qrclaw-studio .portrait {position:relative;overflow:hidden;flex:none;height:32px;width:32px;border-radius:50%;
+  background:radial-gradient(circle at 62% 36%,#f9edc1 0 12%,transparent 13%),linear-gradient(156deg,#b3cdd1,#f8d4ae 60%)}
+#qrclaw-studio .portrait:before,#qrclaw-studio .portrait:after {position:absolute;display:block;content:"";bottom:-30%;left:-25%;width:130%;height:80%;border-radius:45%;background:#748d7e;transform:rotate(24deg)}
+#qrclaw-studio .portrait:after {left:6%;bottom:-36%;background:#34564e;transform:rotate(-25deg)}
+#qrclaw-studio .identity {display:grid;gap:1px}
+#qrclaw-studio .identity b {font-size:13.5px;font-weight:540}
+#qrclaw-studio .identity small {font-size:11.5px;color:var(--low)}
+#qrclaw-studio .body {display:flex;flex:1;min-width:0;flex-direction:column;position:relative}
+#qrclaw-studio .bar {height:55px;flex:none;padding:0 19px 0 24px;gap:6px}
+#qrclaw-studio .brand {display:inline-flex;align-items:center;font:600 22px/1.2 Georgia,"Times New Roman",serif;letter-spacing:-1px}
+#qrclaw-studio .threadTitle {padding:5px 8px;font-size:14px;font-weight:520;gap:6px;max-width:100%;min-width:0}
+#qrclaw-studio .bar .icon {color:var(--low)}
+#qrclaw-studio .bar .icon .lucide {width:18px;height:18px}
+#qrclaw-studio .mask {display:none}
+
+#qrclaw-studio .desktop-loading { margin: auto; color: var(--low); }
+#qrclaw-studio .count { margin-left: auto; font-size: 12px; color: var(--brand); }
+#qrclaw-studio .unread { flex: none; width: 7px; height: 7px; background: var(--brand); border-radius: 50%; }
+#qrclaw-studio .identity { min-width: 0; text-align: left; }
+#qrclaw-studio .desktop-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+#qrclaw-studio .desktop-chat.home { overflow: auto; padding: 20px 0 84px; }
+#qrclaw-studio .dock, #qrclaw-studio .message-list { width: min(var(--measure), calc(100% - 104px)); margin-inline: auto; }
+#qrclaw-studio .home .dock { margin-block: auto; }
+#qrclaw-studio .hello h1 { margin: 0; }
+
+/* 首页问候和橘猫。 */
+#qrclaw-studio .hello {display:flex;align-items:center;justify-content:center;gap:16px;margin-bottom:27px;user-select:none}
+#qrclaw-studio .hello h1 {font-family:var(--book);font-weight:600;font-size:clamp(31px,3.65vw,44px);line-height:1.32;letter-spacing:-.6px;padding-top:2px;margin-right:-.32em}
+#qrclaw-studio .cat {position:relative;display:inline-block;flex:none;width:1.27em;height:1.12em;color:var(--kitten);font-size:45px;transform:rotate(-5deg)}
+#qrclaw-studio .catface {position:absolute;left:2%;top:16%;height:77%;width:96%;background:currentColor;transform:rotate(-2deg);border-radius:48% 47% 44% 46% / 60% 62% 40% 40%}
+#qrclaw-studio .catface:before,#qrclaw-studio .catface:after {position:absolute;content:"";background:currentColor;height:72%;width:43%;top:-18%;left:3%;clip-path:polygon(0 99%,7% 11%,10% 4%,17% 2%,25% 4%,100% 75%);border-radius:18% 0 0;transform:rotate(-8deg)}
+#qrclaw-studio .catface:after {left:auto;right:1%;transform:scaleX(-1) rotate(-7deg)}
+#qrclaw-studio .eye {position:absolute;left:27%;top:42%;width:8.7%;height:25%;border-radius:60%;background:#34291e;z-index:1}
+#qrclaw-studio .eye+ .eye {left:64%}
+#qrclaw-studio .nose {position:absolute;left:45%;top:63%;width:10%;height:9%;background:#392d23;clip-path:polygon(0 0,100% 0,50% 100%);border-radius:45%}
+#qrclaw-studio .whisk {position:absolute;left:-6%;top:54%;height:4.4%;width:23%;background:#593f2e;border-radius:2px;transform:rotate(10deg);z-index:2}
+#qrclaw-studio .whisk:after {position:absolute;content:"";top:240%;left:1%;width:95%;height:100%;background:inherit;border-radius:inherit;transform:rotate(-13deg)}
+#qrclaw-studio .whisk:last-child {left:auto;right:-6%;transform:scaleX(-1) rotate(10deg)}
+
+/* 输入区使用共用的 Composer，将工具和模型放在文本框下方。 */
+#qrclaw-studio .composer {background:var(--input-bg);box-shadow:var(--air);border:1px solid var(--keyline);border-radius:var(--round);padding:16px 14px 12px;transition:border-color .16s,box-shadow .16s}
+#qrclaw-studio .composer:focus-within {border-color:color-mix(in srgb,var(--ink) 28%,var(--stroke));box-shadow:0 2px 5px #22190e09,0 8px 24px #24180f09}
+
+#qrclaw-studio .composer-box {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 5px;
+  padding: 0;
+  border: none;
+  background: none;
+}
+#qrclaw-studio .composer textarea {
+  grid-area: 1 / 1 / 2 / -1;
+  min-height: 48px;
+  max-height: min(142px,25vh);
+  margin: 0;
+  padding: 1px 5px 8px;
+  font: 16px/1.65 var(--font);
+}
+#qrclaw-studio .home .composer textarea { min-height: 69px; }
+#qrclaw-studio .composer.dragging { background: var(--accent-soft); border: 1px dashed var(--brand); }
+#qrclaw-studio .composer-attachments, #qrclaw-studio .chat-error { max-height: 20vh; overflow-y: auto; }
+#qrclaw-studio .attach-button { width: 30px; height: 32px; color: var(--soft-ink); }
+#qrclaw-studio .attach-button .lucide { width: 21px; height: 21px; stroke-width: 1.72; }
+#qrclaw-studio :is(.tools,.picker) {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px;
+  padding: 0 8px; border: 0; border-radius: 8px; background: none;
+  color: var(--soft-ink); font-size: 13px;
+}
+#qrclaw-studio .tools .lucide { width: 17px; height: 17px; stroke-width: 1.72; }
+#qrclaw-studio .tools[aria-pressed=true] { color: var(--brand); background: var(--accent-soft); }
+#qrclaw-studio .picker { min-width: 0; max-width: 100%; justify-self: end; font-weight: 510; }
+#qrclaw-studio .picker .lucide { width: 13px; height: 13px; flex: none; }
+#qrclaw-studio :is(.tools,.picker):hover { background: var(--over); }
+#qrclaw-studio :is(.send-button,.stop-button) {
+  border: 0; border-radius: 11px; width: 34px; height: 34px; background: var(--tint); color: white; margin-left: 2px;
+}
+#qrclaw-studio .send-button:disabled { opacity: .83; }
+#qrclaw-studio .stop-button + .send-button { display: none; }
+#qrclaw-studio .send-button .lucide { width: 21px; height: 21px; stroke-width: 2.15; }
+#qrclaw-studio .suggestions {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:9px;margin-top:19px}
+#qrclaw-studio .suggestion {background:var(--paper);border:1px solid var(--stroke);border-radius:30px;height:36px;padding:0 14px;font-size:13px;color:var(--soft-ink);gap:7px}
+#qrclaw-studio .suggestion:hover {background:var(--float);border-color:var(--keyline);box-shadow:0 2px 3px #241b1008}
+#qrclaw-studio .suggestion .lucide {width:15.5px;height:15.5px;stroke-width:1.9;color:var(--chip)}
+#qrclaw-studio .suggestion:nth-child(1) {--chip:light-dark(#967247,#d8ad79)}
+#qrclaw-studio .suggestion:nth-child(2) {--chip:light-dark(#96669f,#bc91cb)}
+#qrclaw-studio .suggestion:nth-child(3) {--chip:light-dark(#47795e,#97bf9d)}
+#qrclaw-studio .suggestion:nth-child(4) {--chip:light-dark(#4c709e,#9db7db)}
+#qrclaw-studio .note {font-size:11.5px;color:var(--low);text-align:center;margin:9px auto 13px}
+
+/* 保留共用会话视图里的工具、附件和编辑控件。 */
+#qrclaw-studio .message-list { padding: 12px 0 24px; }
+#qrclaw-studio .chat-history { scrollbar-width: thin; scrollbar-color: var(--keyline) transparent; }
+#qrclaw-studio .chat-message.user .message-body { max-width: 86%; }
+#qrclaw-studio .chat-message.user .message-bubble {
+  color: var(--ink); background: var(--rail); border-radius: 17px; padding: 10px 16px; font-size: 15px; line-height: 1.83;
+}
+#qrclaw-studio .user-avatar { display: none; }
+#qrclaw-studio .chat-message.assistant { position: relative; }
+#qrclaw-studio .assistant .cat { position: absolute; top: 1px; left: 2px; font-size: 19px; }
+#qrclaw-studio .assistant .message-body { max-width: 100%; }
+#qrclaw-studio .assistant .message-meta { margin: 0 0 9px 35px; }
+#qrclaw-studio .assistant .message-meta strong { font: 600 16px/1.4 Georgia, serif; letter-spacing: -.4px; }
+#qrclaw-studio .assistant .message-bubble { padding: 0; border: 0; background: none; font-size: 15px; line-height: 1.83; }
+#qrclaw-studio .assistant .message-bubble pre { background: var(--rail); }
+#qrclaw-studio .settings-card { scroll-margin: 18px; }
+
+/* 会话菜单、搜索对话框与右侧详情。 */
+#qrclaw-studio .option {padding:8px 10px;gap:10px;width:100%;justify-content:flex-start;min-height:36px;font-size:13.5px;border-radius:8px}
+#qrclaw-studio .option .lucide {width:16px;height:16px;color:var(--low)}
+#qrclaw-studio .option .lucide-check {color:var(--brand)}
+#qrclaw-studio .option.danger,#qrclaw-studio .danger .lucide {color:light-dark(#b24033,#ff897b)}
+#qrclaw-studio .desk-dialog {width:min(100%,460px);max-height:93%;background:var(--float);border:1px solid var(--stroke);box-shadow:0 14px 48px #19160e26;border-radius:19px;overflow:auto;padding:20px}
+#qrclaw-studio .dialogHead {justify-content:space-between;margin-bottom:14px}
+#qrclaw-studio .desk-dialog h2 {font-size:17px;font-weight:560;letter-spacing:-.3px}
+#qrclaw-studio .desk-dialog input[type=text] {width:100%;background:var(--paper);border:1px solid var(--keyline);padding:10px 13px;border-radius:10px}
+#qrclaw-studio .desk-dialog input:focus-visible {outline:1px solid var(--brand)}
+#qrclaw-studio .desk-dialog p {color:var(--low);font-size:13px;line-height:1.7;margin:6px 0 12px}
+#qrclaw-studio .cta {padding:9px 18px;background:var(--tint);color:#fff;border-radius:10px}
+#qrclaw-studio .end {justify-content:flex-end;margin-top:18px}
+#qrclaw-studio .quiet {padding:9px 14px}
+
+#qrclaw-studio :is(.desk-menu,.desk-dialog,.desk-drawer) { color: var(--ink); overflow-wrap: anywhere; }
+#qrclaw-studio .desk-dialog { max-height: min(620px,90vh); }
+#qrclaw-studio .dialogHead h2 { margin: 0; }
+#qrclaw-studio .desk-dialog::backdrop, #qrclaw-studio .desk-drawer::backdrop { background: #1f1b1830; backdrop-filter: blur(3px); }
+#qrclaw-studio .desk-menu {
+  position: fixed; inset: auto; margin: 0; min-width: 184px; padding: 6px;
+  background: var(--float); border: 1px solid var(--stroke); border-radius: 14px; box-shadow: var(--elev);
+}
+#qrclaw-studio .desk-menu::backdrop { background: transparent; }
+#qrclaw-studio .desk-menu .option { display: flex; }
+#qrclaw-studio .cta.red { background: var(--danger); }
+#qrclaw-studio .desk-dialog .cta:not(:disabled):hover { background: var(--accent-hover); color: white; }
+#qrclaw-studio .desk-drawer {
+  width: min(414px, 96vw); height: 100%; max-height: 100%; padding: 0; border: 0; margin: 0 0 0 auto;
+  background: var(--paper); box-shadow: var(--elev);
+}
+#qrclaw-studio .desk-drawer .inspector-panel { position: static; width: 100%; max-width: none; height: 100%; border-radius: 0; }
+#qrclaw-studio .inspector-heading .icon-button { display: inline-flex; }
+
+@media (max-width: 875px) {
+  #qrclaw-studio .dock, #qrclaw-studio .message-list { width: calc(100% - 56px); }
+  #qrclaw-studio .bar { padding-inline: 16px; }
+  #qrclaw-studio .suggestion { padding-inline: 11px; }
+  #qrclaw-studio .suggestions { gap: 7px; }
+  #qrclaw-studio .hello { gap: 12px; }
+  #qrclaw-studio .hello .cat { font-size: 39px; }
+}
+@media (max-width: 735px) {
+  #qrclaw-studio .rail { position: absolute; inset: 0 auto 0 0; width: min(262px,86%); box-shadow: 12px 0 28px #17171012; }
+  #qrclaw-studio .mask { position: absolute; inset: 0; display: block; border: 0; background: #15100d33; z-index: 3; }
+  #qrclaw-studio .dock, #qrclaw-studio .message-list { width: calc(100% - 38px); }
+  #qrclaw-studio .hello h1 { font-size: clamp(24px, 5.7vw, 33px); }
+}
+@media (max-width: 500px) {
+  #qrclaw-studio .suggestions { display: grid; grid-template-columns: auto auto; }
+  #qrclaw-studio .hello .cat { font-size: 32px; }
+  #qrclaw-studio .tools span { display: none; }
+}
+@media (max-height: 530px) {
+  #qrclaw-studio .rail { overflow: auto; }
+  #qrclaw-studio .navlist { flex: none; }
+  #qrclaw-studio .desktop-chat.home { padding-bottom: 20px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #qrclaw-studio .desktop-chat:not(.home) .chat-panel { animation: desktop-appear 180ms ease-out; }
+}
+@keyframes desktop-appear { from { opacity: 0; transform: translateY(6px); } }

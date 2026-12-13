@@ -28,6 +28,8 @@ type ChatPanelProps = {
   latestUserMessageId?: string
   onEditLatestMessage: (messageId: string, content: string) => void
   onDeleteLatestMessage: (messageId: string) => void
+  /** 原生窗口可提供应用内确认框。 */
+  onConfirmDelete?: (message: string) => Promise<boolean>
   /** 读取附件内容（带工作空间请求头），用于显示图片缩略图和查看文本附件。 */
   loadAttachment?: AttachmentLoader
 }
@@ -67,7 +69,7 @@ function toolCounts(tools: Message[]) {
 
 /** 聊天视图：你的消息在右侧气泡，QRClaw 在左侧带头像的卡片；并提供最后一条用户消息的编辑入口。 */
 export function ChatPanel({ sessionId, title, messageCount = 0, compressions = 0, assistantAvatar, timeline, onSelectSubAgent, onOpenMemory, streaming, running, queued, loading, mutating,
-  visible, unreadReplyId, onReplyRead, latestUserMessageId, onEditLatestMessage, onDeleteLatestMessage, loadAttachment }: ChatPanelProps) {
+  visible, unreadReplyId, onReplyRead, latestUserMessageId, onEditLatestMessage, onDeleteLatestMessage, onConfirmDelete, loadAttachment }: ChatPanelProps) {
   const historyRef = useRef<HTMLDivElement>(null)
   const readMarkerRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
@@ -211,8 +213,9 @@ export function ChatPanel({ sessionId, title, messageCount = 0, compressions = 0
                   {user.uuid && user.uuid === latestUserMessageId && !running && !loading && !mutating && editingId !== user.uuid &&
                     <div className="message-actions">
                       <button type="button" aria-label="编辑最后一条用户消息" onClick={() => { setEditingId(user.uuid!); setEditContent(user.content) }}><Pencil size={13} />编辑</button>
-                      <button type="button" aria-label="删除最后一条用户消息" onClick={() => {
-                        if (window.confirm('将删除这条消息及之后的 Agent 回复和执行记录。已经执行的外部操作不会撤销。确定删除吗？')) onDeleteLatestMessage(user.uuid!)
+                      <button type="button" aria-label="删除最后一条用户消息" onClick={async () => {
+                        const warning = '将删除这条消息及之后的 Agent 回复和执行记录。已经执行的外部操作不会撤销。确定删除吗？'
+                        if (onConfirmDelete ? await onConfirmDelete(warning) : window.confirm(warning)) onDeleteLatestMessage(user.uuid!)
                       }}><Trash2 size={13} />删除</button>
                     </div>}
                 </div>

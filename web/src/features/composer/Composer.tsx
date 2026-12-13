@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ClipboardEvent, DragEvent } from 'react'
+import type { ClipboardEvent, DragEvent, ReactNode } from 'react'
 import { AlertCircle, ArrowUp, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react'
 import { attachmentBlocker, formatFileSize, objectUrl, revokeObjectUrl, type DraftAttachment } from './attachments'
 
@@ -15,6 +15,10 @@ function DraftImage({ file }: { file: Blob }) {
 }
 
 type ComposerProps = {
+  /** 自定义输入框内的工具区时，保留附件、输入和发送的全部交互。 */
+  inlineTools?: ReactNode
+  attachmentIcon?: ReactNode
+  placeholder?: string
   value: string
   onChange: (value: string) => void
   onSend: (content: string) => void | Promise<void>
@@ -40,7 +44,7 @@ function hasFiles(event: DragEvent<HTMLElement>) {
 
 /** 输入从单行开始增高，发送同排，执行模式和上下文位于下方工具行；附件可点回形针选择、拖入或粘贴图片。 */
 export function Composer({ value, onChange, onSend, onStop, stopping = false, disabled, loading, running, planEnabled, onTogglePlan,
-  contextUsage, compressionNotice, attachments = [], onAddFiles, onRemoveAttachment }: ComposerProps) {
+  contextUsage, compressionNotice, attachments = [], onAddFiles, onRemoveAttachment, inlineTools, attachmentIcon, placeholder }: ComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => {
@@ -116,12 +120,12 @@ export function Composer({ value, onChange, onSend, onStop, stopping = false, di
             onChange={event => { addFiles(event.target.files); event.target.value = '' }} />
           <button className="attach-button" type="button" disabled={!canAttach} aria-label="添加附件"
             title="添加图片或文本文件（也可以拖入或粘贴图片）" onClick={() => fileRef.current?.click()}>
-            <Paperclip size={18} />
+            {attachmentIcon ?? <Paperclip size={18} />}
           </button>
         </>}
         <label className="sr-only" htmlFor="message-input">消息</label>
         <textarea id="message-input" ref={inputRef} value={value} onChange={event => onChange(event.target.value)}
-          placeholder={running ? '可以先写下下一条消息…' : '描述任务，或接着聊…'} rows={1} disabled={loading}
+          placeholder={running ? '可以先写下下一条消息…' : placeholder ?? '描述任务，或接着聊…'} rows={1} disabled={loading}
           onPaste={paste}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -129,6 +133,7 @@ export function Composer({ value, onChange, onSend, onStop, stopping = false, di
               submit()
             }
           }} />
+        {inlineTools}
         {running && onStop && (
           <button className="stop-button" type="button" onClick={onStop} disabled={stopping}
             aria-label={stopping ? '正在停止' : '停止任务'} title={stopping ? '正在停止当前任务' : '停止当前任务'}>
@@ -139,7 +144,7 @@ export function Composer({ value, onChange, onSend, onStop, stopping = false, di
           {running ? <LoaderCircle size={20} className="spin" /> : <ArrowUp size={20} />}
         </button>
       </div>
-      <div className="composer-toolbar">
+      {!inlineTools && <div className="composer-toolbar">
         <button type="button" className="plan-switch" role="switch" aria-label="启用 Plan 模式"
           aria-checked={planEnabled} disabled={disabled} onClick={onTogglePlan}
           title="开启后允许自动拆分计划；关闭后直接执行。下次发送生效。">
@@ -150,7 +155,7 @@ export function Composer({ value, onChange, onSend, onStop, stopping = false, di
           <meter min={0} max={100} value={contextUsage.percent} aria-label="上下文占用比例" />
         </div>}
         <span className="composer-hint">{running ? (stopping ? '正在停止当前任务…' : onStop ? '任务处理中，可随时停止或切换到其他会话' : '任务处理中，可以先切换到其他会话') : 'Enter 发送 · Shift+Enter 换行'}</span>
-      </div>
+      </div>}
     </form>
   )
 }
