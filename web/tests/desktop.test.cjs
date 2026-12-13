@@ -36,6 +36,50 @@ function desktopHarness(storage = new Map()) {
   }
 }
 
+test('普通网页不留窗口按钮的位置，原生 Mac 顶栏在折叠侧栏后仍然生效', () => {
+  const browser = desktopHarness()
+  const plain = browser.render('default')
+  assert.equal(plain.macTitleBar, false)
+  assert.doesNotMatch(renderWindow(plain), /mac-titlebar|data-tauri-drag-region/)
+  browser.close()
+
+  const native = desktopHarness()
+  native.window.__QRCLAW_MAC_TITLEBAR__ = true
+  const model = native.render('default')
+  assert.equal(model.macTitleBar, true)
+  const html = renderWindow(model)
+  assert.match(html, /class="railhead line" data-tauri-drag-region="deep"/)
+  assert.match(html, /<header [^>]*data-tauri-drag-region="deep"/)
+  assert.doesNotMatch(html, /<button [^>]*data-tauri-drag-region/)
+  model.setSidebar(false)
+  const collapsed = native.render('default')
+  assert.equal(collapsed.sidebar, false)
+  assert.equal(collapsed.macTitleBar, true)
+  assert.match(renderWindow(collapsed), /class="mac-titlebar".*aria-label="展开侧边栏"/)
+  native.close()
+})
+
+/** 渲染真实桌面侧栏与顶栏，省略不参与窗口布局的功能页。 */
+function renderWindow(model) {
+  const { createElement } = require('react')
+  const { renderToStaticMarkup } = require('react-dom/server')
+  const { default: DesktopApp } = loadModule('src/desktop/DesktopApp.tsx', {
+    globals: { navigator: { platform: 'MacIntel' } },
+    mocks: {
+      './useDesktop': {
+        useDesktopSettings: () => ({ workspaces: ['default'] }),
+        useDesktop: () => ({ ...model, chat: { ...model.chat, runningIds: new Set(), unreadIds: new Set() } }),
+      },
+      './DesktopChat': { DesktopChat: () => null },
+      './DesktopOverlays': { DesktopOverlays: () => null },
+      '../features/inbox/InboxView': { InboxView: () => null },
+      '../features/settings/SettingsView': { SettingsPanel: () => null },
+      '../features/memory/MemoryPanel': { MemoryWorkspace: () => null },
+    },
+  })
+  return renderToStaticMarkup(createElement(DesktopApp))
+}
+
 test('桌面会话置顶按工作空间存储，重建时恢复置顶，保持最近对话的原有顺序', () => {
   const view = desktopHarness()
   view.storage.set('qrclaw.desktop.pins.test', '损坏的数据')

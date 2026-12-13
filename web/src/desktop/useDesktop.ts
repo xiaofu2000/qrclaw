@@ -90,6 +90,8 @@ export function useDesktopSettings() {
 
 /** 桌面工作区只维护导航和外观，聊天流、设置表单和附件仍由原有业务模块维护。 */
 export function useDesktop(settings: DesktopSettings) {
+  // 只有原生窗口才占用系统按钮的空间，同一台 Mac 上的普通浏览器不留空。
+  const macTitleBar = '__QRCLAW_MAC_TITLEBAR__' in window
   const workspaceId = settings.activeWorkspace
   const api = useMemo(() => {
     const client = createApiClient()
@@ -195,7 +197,7 @@ export function useDesktop(settings: DesktopSettings) {
 
   return {
     api, chat, settings, schedule, workspaceId, active, home, pins, groups, togglePin,
-    theme, setTheme, sidebar, setSidebar, overlay, setOverlay, page, navigate, memoryPage,
+    macTitleBar, theme, setTheme, sidebar, setSidebar, overlay, setOverlay, page, navigate, memoryPage,
     newChat, openChat, openMemory, openSettings, choosePrompt,
   }
 }

@@ -47,6 +47,15 @@ fn open_browser(url: &Url) {
     }
 }
 
+/// 只为主窗口的标题区域开放拖动和双击缩放。引擎使用动态端口，不能预填固定地址。
+#[cfg(target_os = "macos")]
+fn title_bar_access() -> tauri::ipc::CapabilityBuilder {
+    tauri::ipc::CapabilityBuilder::new("macos-title-bar")
+        .window("main")
+        .permission("core:window:allow-start-dragging")
+        .permission("core:window:allow-internal-toggle-maximize")
+}
+
 /// 在主线程同步更新导航许可和目标页面，不让引擎线程等待窗口事件。
 fn navigate(app: &AppHandle, result: Result<Url, Failure>) {
     let handle = app.clone();
@@ -57,6 +66,14 @@ fn navigate(app: &AppHandle, result: Result<Url, Failure>) {
         let destination = handle.state::<Destination>();
         let page = match result {
             Ok(url) => {
+                #[cfg(target_os = "macos")]
+                if let Err(error) = handle.add_capability(
+                    title_bar_access()
+                        .local(false)
+                        .remote(url.origin().ascii_serialization()),
+                ) {
+                    eprintln!("无法启用窗口拖动和缩放：{error}");
+                }
                 *destination.lock().unwrap() = Some(url.clone());
                 url
             }
@@ -76,12 +93,22 @@ fn navigate(app: &AppHandle, result: Result<Url, Failure>) {
     });
 }
 
-/// 使用系统标题栏和关闭按钮。启动页及重试链接均不需要原生 IPC。
+/// macOS 将系统窗口按钮叠在应用顶栏，其他平台仍使用系统标题栏。
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let destination = Destination::default();
     app.manage(destination.clone());
     app.manage(Engine::new(app.handle().clone()));
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+    #[cfg(target_os = "macos")]
+    let window = {
+        app.add_capability(title_bar_access())?;
+        window
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(17., 28.))
+            .initialization_script("window.__QRCLAW_MAC_TITLEBAR__ = true;")
+    };
+    window
         .title("QRClaw")
         .inner_size(1200., 800.)
         .min_inner_size(840., 560.)

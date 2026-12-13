@@ -98,6 +98,15 @@
 #qrclaw-studio .bar .icon .lucide {width:18px;height:18px}
 #qrclaw-studio .mask {display:none}
 
+/* 系统按钮与两侧工具共用一行。侧栏收起后，把原生按钮的空间留在主栏左边。 */
+#qrclaw-studio.mac-titlebar :is(.railhead, .bar) {
+  height: 54px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#qrclaw-studio.mac-titlebar .topnav { padding-top: 4px; }
+#qrclaw-studio.mac-titlebar .rail[hidden] + .body .bar { padding-left: 96px; }
+
 #qrclaw-studio .desktop-loading { margin: auto; color: var(--low); }
 #qrclaw-studio .count { margin-left: auto; font-size: 12px; color: var(--brand); }
 #qrclaw-studio .unread { flex: none; width: 7px; height: 7px; background: var(--brand); border-radius: 50%; }

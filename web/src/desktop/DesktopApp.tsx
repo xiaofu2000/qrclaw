@@ -16,7 +16,7 @@ function Navigation({ model }: { model: DesktopModel }) {
   const modifier = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'
   const count = new Set([...chat.unreadIds, ...chat.runningIds]).size
   return <aside className="rail desktop-ui" aria-label="侧边栏" hidden={!sidebar}>
-    <div className="railhead line">
+    <div className="railhead line" data-tauri-drag-region={model.macTitleBar ? 'deep' : undefined}>
       <button className="icon" aria-label="收起侧边栏" title="收起侧边栏" onClick={() => setSidebar(false)}><PanelLeft /></button>
     </div>
     <nav className="topnav" aria-label="工作空间">
@@ -57,10 +57,10 @@ function Navigation({ model }: { model: DesktopModel }) {
   </aside>
 }
 
-/** 使用系统窗口的标题栏，这里只提供应用内对话和工具入口。 */
+/** macOS 的空白区域可拖动窗口；按钮和菜单保留原有点击行为。 */
 function Header({ model }: { model: DesktopModel }) {
   const { sidebar, page, active, home, setOverlay } = model
-  return <header className="bar line desktop-ui">
+  return <header className="bar line desktop-ui" data-tauri-drag-region={model.macTitleBar ? 'deep' : undefined}>
     {!sidebar && <button className="icon" aria-label="展开侧边栏" title="展开侧边栏" onClick={() => model.setSidebar(true)}><PanelLeft /></button>}
     <div className="fill line">
       {page !== 'chat' ? <button className="threadTitle" onClick={() => model.openChat()}><ArrowLeft />返回对话</button> :
@@ -83,7 +83,7 @@ function Header({ model }: { model: DesktopModel }) {
 function DesktopWindow({ settings }: { settings: DesktopSettings }) {
   const model = useDesktop(settings)
   const { page, chat, api, openChat } = model
-  return <div id="qrclaw-studio">
+  return <div id="qrclaw-studio" className={model.macTitleBar ? 'mac-titlebar' : undefined}>
     {model.sidebar && <button className="mask" aria-label="关闭导航" onClick={() => model.setSidebar(false)} />}
     <Navigation model={model} />
     <div className="body">
