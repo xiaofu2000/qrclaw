@@ -1,6 +1,6 @@
 """父子 Agent 会话关联、实时过程和失败恢复。"""
 
-from threading import Event, Thread
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -74,8 +74,9 @@ def test_child_failure_updates_only_its_own_card(temp_dir):
     assert sub_agent_snapshot(second) is None
 
 
-def test_child_progress_stream_and_parent_card_survive_refresh(temp_dir):
+def test_child_progress_stream_and_parent_card_survive_refresh(temp_dir, monkeypatch):
     """子任务文字走实时流，工具状态与卡片留在会话事件中。"""
+    monkeypatch.setattr("qrclaw.subagent_progress._active", {})
     workspace = Workspace(_root=temp_dir)
     parent = Session(workspace.sessions_dir, resume=False)
     parent.add({"role": "user", "content": "检查"})
@@ -85,34 +86,23 @@ def test_child_progress_stream_and_parent_card_survive_refresh(temp_dir):
     child.add({"role": "tool", "content": "文件正文"})
     append_sub_agent_text(child_id, "读取中")
 
-    # 子任务的结束时机由事件流决定，不按固定等待时间：
-    # 删除请求一定落在子任务运行中，事件流的第一轮也一定读到运行中的实时文字。
-    stream_open = Event()
-
-    def watched_snapshot(session_id, sessions_dir=None):
-        """服务端首次读取子会话快照（即子会话事件流已开始）后，放行子任务结束。"""
+    def finish_after_snapshot(session_id, sessions_dir=None):
+        """首轮先复制运行中的文字，再同步结束子任务，下一轮自然关闭事件流。"""
         snapshot = sub_agent_snapshot(session_id, sessions_dir)
-        if session_id == child_id:
-            stream_open.set()
+        if session_id == child_id and snapshot is not None:
+            record_sub_agent_end(workspace.sessions_dir, parent.session_id, child_id, "completed")
         return snapshot
 
-    def finish():
-        stream_open.wait(timeout=10)
-        record_sub_agent_end(workspace.sessions_dir, parent.session_id, child_id, "completed")
-
-    worker = Thread(target=finish)
-    worker.start()
-    with patch("qrclaw.server.routes.sub_agent_snapshot", watched_snapshot), \
-         TestClient(create_app(workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+    with TestClient(create_app(workspace), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         assert client.get(f"/v1/sessions/{parent.session_id}").json()["active_subagents"] is True
         assert client.delete(f"/v1/sessions/{parent.session_id}").status_code == 409
-        live = client.get(f"/v1/sessions/{child_id}/events/stream")
+        with patch("qrclaw.server.routes.sub_agent_snapshot", finish_after_snapshot):
+            live = client.get(f"/v1/sessions/{child_id}/events/stream")
         saved = client.get(f"/v1/sessions/{child_id}").json()
         cards = client.get(f"/v1/sessions/{parent.session_id}/events/stream").text
         assert client.get("/v1/sessions").json()[0]["id"] == parent.session_id
         assert client.delete(f"/v1/sessions/{parent.session_id}").status_code == 200
         assert client.get(f"/v1/sessions/{child_id}/events/stream").status_code == 404
-    worker.join()
 
     assert 'event: live_text' in live.text and "读取中" in live.text
     assert '"kind": "tool_status"' in live.text

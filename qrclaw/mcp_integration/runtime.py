@@ -7,7 +7,7 @@ import asyncio
 import atexit
 import threading
 import time
-from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 
 from qrclaw.logger import get_logger
 from qrclaw.mcp_integration.client import server_status
@@ -89,7 +89,6 @@ def _start_mcp(servers: list) -> bool:
     _mcp_connecting = True
     _mcp_abort.clear()
     try:
-        from concurrent.futures import Future
         from qrclaw.mcp_integration import MCPManager, register_mcp_tools
         from qrclaw.mcp_integration.bridge import unregister_mcp_tools
 
@@ -130,7 +129,9 @@ def _start_mcp(servers: list) -> bool:
                     break
                 except FutureTimeout:
                     if ready.done():
-                        raise  # 连接本身抛出的超时错误
+                        # 轮询超时后连接可能刚好完成。取实际结果，连接自身的异常也会原样抛出。
+                        registered = ready.result()
+                        break
                     if _mcp_abort.is_set():
                         raise _ConnectAborted("服务退出，放弃正在进行的 MCP 连接") from None
                     if time.monotonic() >= deadline:

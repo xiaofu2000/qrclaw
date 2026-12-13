@@ -1,49 +1,56 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { FileText, ImageOff, LoaderCircle, X } from 'lucide-react'
 import type { Attachment } from '../../lib/types'
 import { formatFileSize } from '../composer/attachments'
-import { loadPreview, type AttachmentLoader } from './attachmentPreview'
+import { createPreviewCache, type AttachmentLoader } from './attachmentPreview'
 
 type Props = { sessionId: string; attachments: Attachment[]; load?: AttachmentLoader }
+type ImageProps = { sessionId: string; attachment: Attachment; acquire?: ReturnType<typeof createPreviewCache> }
 
 /** 用户消息里的附件：图片显示缩略图，文本文件显示文件名卡片；点击都能打开查看。 */
 export function MessageAttachments({ sessionId, attachments, load }: Props) {
   const [viewing, setViewing] = useState<Attachment | null>(null)
+  const acquire = useMemo(() => load && createPreviewCache(load), [load])
   return <div className="message-attachments">
     {attachments.map(attachment => attachment.kind === 'image'
       ? <button key={attachment.id} type="button" className="attachment-thumb" title={attachment.name}
         aria-label={`查看图片 ${attachment.name}`} onClick={() => setViewing(attachment)}>
-        <AttachmentImage sessionId={sessionId} attachment={attachment} load={load} />
+        <AttachmentImage sessionId={sessionId} attachment={attachment} acquire={acquire} />
       </button>
       : <button key={attachment.id} type="button" className="attachment-file" title={attachment.name}
         aria-label={`查看文件 ${attachment.name}`} onClick={() => setViewing(attachment)}>
         <FileText size={18} aria-hidden="true" />
         <span className="attachment-file-text"><strong>{attachment.name}</strong><span>{formatFileSize(attachment.size)}</span></span>
       </button>)}
-    {viewing && <AttachmentViewer sessionId={sessionId} attachment={viewing} load={load} onClose={() => setViewing(null)} />}
+    {viewing && <AttachmentViewer sessionId={sessionId} attachment={viewing} load={load} acquire={acquire} onClose={() => setViewing(null)} />}
   </div>
 }
 
 /** 按需读取图片；附件已删除或读取失败时显示占位。 */
-function AttachmentImage({ sessionId, attachment, load, large = false }: { sessionId: string; attachment: Attachment; load?: AttachmentLoader; large?: boolean }) {
+function AttachmentImage({ sessionId, attachment, acquire, large = false }: ImageProps & { large?: boolean }) {
   const [state, setState] = useState<{ url?: string; failed?: boolean }>({})
   // 只按附件 ID 读取：消息重新整理后对象会变，但同一附件不必重新取图。
   const fileId = attachment.id
   useEffect(() => {
-    if (!load) { setState({ failed: true }); return }
+    if (!acquire) { setState({ failed: true }); return }
+    setState({})
     let cancelled = false
-    loadPreview(sessionId, fileId, load)
+    const preview = acquire(sessionId, fileId)
+    preview.url
       .then(url => { if (!cancelled) setState({ url }) })
       .catch(() => { if (!cancelled) setState({ failed: true }) })
-    return () => { cancelled = true }
-  }, [sessionId, fileId, load])
+    return () => {
+      cancelled = true
+      preview.release()
+    }
+  }, [sessionId, fileId, acquire])
   if (state.url) return <img src={state.url} alt={attachment.name} className={large ? 'attachment-viewer-image' : undefined} />
   if (state.failed) return <span className="attachment-missing"><ImageOff size={18} aria-hidden="true" />{large ? '图片已删除或无法读取' : ''}</span>
   return <span className="attachment-missing"><LoaderCircle size={16} className="spin" aria-hidden="true" /></span>
 }
 
 /** 查看大图或文本内容；点遮罩、关闭按钮或按 Esc 关闭。 */
-function AttachmentViewer({ sessionId, attachment, load, onClose }: { sessionId: string; attachment: Attachment; load?: AttachmentLoader; onClose: () => void }) {
+function AttachmentViewer({ sessionId, attachment, load, acquire, onClose }: ImageProps & { load?: AttachmentLoader; onClose: () => void }) {
   const [text, setText] = useState<{ value?: string; failed?: boolean }>({})
   useEffect(() => {
     function onKey(event: KeyboardEvent) { if (event.key === 'Escape') onClose() }
@@ -67,7 +74,7 @@ function AttachmentViewer({ sessionId, attachment, load, onClose }: { sessionId:
         <button type="button" autoFocus aria-label="关闭附件预览" onClick={onClose}><X size={16} /></button>
       </div>
       {attachment.kind === 'image'
-        ? <AttachmentImage sessionId={sessionId} attachment={attachment} load={load} large />
+        ? <AttachmentImage sessionId={sessionId} attachment={attachment} acquire={acquire} large />
         : text.failed ? <p className="attachment-viewer-empty">附件已删除或无法读取</p>
           : text.value === undefined ? <p className="attachment-viewer-empty">正在读取…</p>
             : <pre className="attachment-viewer-text">{text.value}</pre>}

@@ -1,5 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const { resolveObjectURL } = require('node:buffer')
 const { loadModule, hookRuntime, collectNodes, textOf, deferred } = require('./helpers/load.cjs')
 
 const plain = value => JSON.parse(JSON.stringify(value))
@@ -8,11 +9,11 @@ const file = (name, size, type = 'text/plain') => ({ name, size, type })
 const ref = (id, name, kind = 'text') => ({ id, name, mime: kind === 'image' ? 'image/png' : 'text/plain', size: 5, kind })
 
 /** 渲染真实输入框；附件相关的回调都记录下来。 */
-function composer(overrides = {}) {
+function composer(overrides = {}, runtime = hookRuntime()) {
   const calls = { sent: [], added: [], removed: [], clicked: 0 }
   const element = { style: {}, scrollHeight: 20, click: () => calls.clicked++ }
-  const { Composer } = loadModule('src/features/composer/Composer.tsx', { mocks: {
-    react: { useRef: () => ({ current: element }), useLayoutEffect: () => {} } } })
+  const { Composer } = loadModule('src/features/composer/Composer.tsx', { globals: { URL }, mocks: {
+    react: { ...runtime.react, useRef: () => ({ current: element }), useLayoutEffect: () => {} } } })
   const tree = Composer({ value: '看看这个', onChange: () => {}, onSend: value => calls.sent.push(value),
     disabled: false, loading: false, running: false, planEnabled: false, onTogglePlan: () => {}, contextUsage: null, compressionNotice: null,
     attachments: [], onAddFiles: files => calls.added.push(files), onRemoveAttachment: id => calls.removed.push(id), ...overrides })
@@ -37,15 +38,23 @@ test('回形针按钮打开文件选择，选中的文件交给上层上传，�
 })
 
 test('已选附件显示成卡片：图片缩略图、文件大小、上传中与失败原因，移除按钮按附件移除', () => {
+  const runtime = hookRuntime()
   const attachments = [
-    { localId: 'l1', name: '截图.png', size: 2048, mime: 'image/png', status: 'ready', ref: ref('f1', '截图.png', 'image'), previewUrl: 'blob:preview' },
+    { localId: 'l1', name: '截图.png', size: 2048, mime: 'image/png', status: 'ready', ref: ref('f1', '截图.png', 'image'), previewFile: new Blob(['图片']) },
     { localId: 'l2', name: '日志.log', size: 3 * 1024 * 1024, mime: 'text/plain', status: 'uploading' },
     { localId: 'l3', name: '报告.pdf', size: 10, mime: 'application/pdf', status: 'error', error: '上传失败：暂不支持PDF 文件' },
   ]
-  const view = composer({ attachments })
+  const view = composer({ attachments }, runtime)
   const chips = view.nodes.filter(node => node.type === 'li')
   assert.deepEqual(chips.map(node => node.props.className), ['attachment-chip ready', 'attachment-chip uploading', 'attachment-chip error'])
-  assert.equal(collectNodes(chips[0]).find(node => node.type === 'img').props.src, 'blob:preview')
+  const thumbnail = collectNodes(chips[0]).find(node => node.props.file === attachments[0].previewFile)
+  const render = () => runtime.render(() => thumbnail.type(thumbnail.props))
+  render()
+  const image = render()
+  assert.equal(image.type, 'img')
+  assert.ok(resolveObjectURL(image.props.src))
+  runtime.close()
+  assert.equal(resolveObjectURL(image.props.src), undefined)
   assert.match(textOf(chips[0]), /截图\.png2 KB/)
   assert.match(textOf(chips[1]), /上传中/)
   assert.match(textOf(chips[2]), /暂不支持PDF/)
@@ -137,9 +146,11 @@ function client() {
 
 test('选择附件后上传，完成后随消息发送 attachmentIds，乐观插入的消息也带上附件', async () => {
   const api = client()
+  api.fetchAttachment = async () => '服务端图片'
   const hook = workspace(api)
   let view = await hook.flush()
-  view.addAttachments([file('需求.md', 5), file('图.png', 8, 'image/png')])
+  const photo = file('图.png', 8, 'image/png')
+  view.addAttachments([file('需求.md', 5), photo])
   view = hook.render()
   assert.deepEqual(plain(view.attachments.map(item => item.status)), ['uploading', 'uploading'])
   assert.deepEqual(api.uploads.map(item => [item.id, item.upload.name]), [['A', '需求.md'], ['A', '图.png']])
@@ -159,8 +170,11 @@ test('选择附件后上传，完成后随消息发送 attachmentIds，乐观插
   const optimistic = view.messages.at(-1)
   assert.equal(optimistic.content, '请看附件')
   assert.deepEqual(plain(optimistic.attachments.map(item => item.id)), ['f1', 'f2'])
+  assert.equal(await view.loadAttachment('A', 'f2'), photo)
+  assert.equal(await view.loadAttachment('B', 'f2'), '服务端图片')
   gate.resolve()
   await sending
+  assert.equal(await view.loadAttachment('A', 'f2'), '服务端图片')
   api.chatStream = original
   // 不带附件的消息不传 attachmentIds。
   view = await hook.flush()
@@ -217,12 +231,14 @@ test('请求未被接收时恢复附件，可以直接重发', async () => {
   api.chatStream = async () => { throw new Error('网络断开') }
   const hook = workspace(api)
   let view = await hook.flush()
-  view.addAttachments([file('a.txt', 1)])
-  api.uploads[0].pending.resolve(ref('fa', 'a.txt'))
+  const photo = file('a.png', 1, 'image/png')
+  view.addAttachments([photo])
+  api.uploads[0].pending.resolve(ref('fa', 'a.png', 'image'))
   view = await hook.flush()
   await view.send('第一次')
   view = await hook.flush()
   assert.deepEqual(plain(view.attachments.map(item => item.ref.id)), ['fa'])
+  assert.equal(view.attachments[0].previewFile, photo)
   assert.equal(view.draft, '第一次')
   hook.close()
 })
@@ -296,12 +312,88 @@ test('聊天气泡显示用户消息的附件，并把读取函数传下去', ()
   assert.equal(lists[0].props.load, load)
   assert.equal(lists[0].props.attachments, attachments)
 
-  const { MessageAttachments } = loadModule('src/features/chat/MessageAttachments.tsx', { mocks: {
-    react: { useState: initial => [initial, () => {}], useEffect: () => {} } } })
+  const { MessageAttachments } = loadModule('src/features/chat/MessageAttachments.tsx', { mocks: { react: hookRuntime().react } })
   const nodes = collectNodes(MessageAttachments({ sessionId: 'A', attachments, load }))
   assert.ok(nodes.some(node => node.props?.['aria-label'] === '查看图片 图.png'))
   const fileCard = nodes.find(node => node.props?.['aria-label'] === '查看文件 说明.txt')
   assert.match(textOf(fileCard), /说明\.txt5 B/)
+})
+
+test('缩略图和大图共用一次下载，关闭最后一处预览后地址失效，重新打开重新读取', async () => {
+  const { createPreviewCache } = loadModule('src/features/chat/attachmentPreview.ts', { globals: { URL } })
+  let reads = 0
+  const acquire = createPreviewCache(async () => new Blob([String(++reads)]))
+  const small = acquire('A', 'f1')
+  const large = acquire('A', 'f1')
+  const url = await small.url
+  assert.equal(await large.url, url)
+  assert.equal(reads, 1)
+  large.release()
+  await Promise.resolve()
+  assert.ok(resolveObjectURL(url))
+  small.release()
+  await Promise.resolve()
+  assert.equal(resolveObjectURL(url), undefined)
+
+  const reopened = acquire('A', 'f1')
+  assert.notEqual(await reopened.url, url)
+  assert.equal(reads, 2)
+  reopened.release()
+})
+
+test('图片加载失败可重试，旧预览的清理不会删掉新的地址', async () => {
+  const { createPreviewCache } = loadModule('src/features/chat/attachmentPreview.ts', { globals: { URL } })
+  let calls = 0
+  const acquire = createPreviewCache(async () => {
+    if (++calls === 1) throw Error('读取失败')
+    return new Blob(['图片'])
+  })
+  const old = acquire('A', 'f1')
+  await assert.rejects(old.url, /读取失败/)
+  const retry = acquire('A', 'f1')
+  old.release()
+  const viewer = acquire('A', 'f1')
+  assert.equal(await retry.url, await viewer.url)
+  assert.equal(calls, 2)
+  retry.release()
+  viewer.release()
+})
+
+test('图片下载完成前或完成后卸载聊天气泡，预览地址均不残留', async () => {
+  for (const leaveEarly of [false, true]) {
+    const runtime = hookRuntime()
+    const urls = []
+    const { MessageAttachments } = loadModule('src/features/chat/MessageAttachments.tsx', {
+      mocks: { react: runtime.react },
+      globals: { URL: {
+        createObjectURL(blob) {
+          const url = URL.createObjectURL(blob)
+          urls.push(url)
+          return url
+        },
+        revokeObjectURL: url => URL.revokeObjectURL(url),
+      } },
+    })
+    const pending = deferred()
+    const load = () => pending.promise
+    const attachments = [ref('f1', '图片.png', 'image')]
+    const render = () => runtime.render(() => {
+      const tree = MessageAttachments({ sessionId: 'A', attachments, load })
+      const thumbnail = collectNodes(tree).find(node => node.props.attachment === attachments[0])
+      return thumbnail.type(thumbnail.props)
+    })
+    render()
+    if (leaveEarly) runtime.close()
+    pending.resolve(new Blob(['图片']))
+    await new Promise(resolve => setImmediate(resolve))
+    if (!leaveEarly) {
+      assert.equal(render().type, 'img')
+      assert.ok(resolveObjectURL(urls[0]))
+      runtime.close()
+      await Promise.resolve()
+    }
+    for (const url of urls) assert.equal(resolveObjectURL(url), undefined)
+  }
 })
 
 test('附件大小显示与上传前检查', () => {

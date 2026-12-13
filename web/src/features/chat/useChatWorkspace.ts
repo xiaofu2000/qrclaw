@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { createApiClient } from '../../lib/api'
 import type { Attachment, Conversation, SessionDetail, SessionEvent, SessionSummary } from '../../lib/types'
-import { objectUrl, precheckFile, revokeObjectUrl, type DraftAttachment } from '../composer/attachments'
-import { rememberPreview } from './attachmentPreview'
+import { precheckFile, type DraftAttachment } from '../composer/attachments'
 import {
   buildTimeline, getAgentActivity, latestReplyId, loadReadReplies, mergeSessionDelta, normalizeMessages, saveReadReplies,
   serverCounts, sessionCursor, sessionStats, subAgentCards, toConversation, turnEventStart, type ServerCounts,
@@ -61,6 +60,12 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
   const sessionsRef = useRef<Record<string, SessionDetail>>({})
   const serverCountsRef = useRef(new Map<string, ServerCounts>())
   const attachmentSeqRef = useRef(0)
+  const sendingFilesRef = useRef(new Map<string, DraftAttachment[]>())
+  /** 发送中的图片直接读本地文件，历史消息按当前工作空间下载。 */
+  const loadAttachment = useCallback(async (id: string, fileId: string) => {
+    const local = sendingFilesRef.current.get(id)?.find(item => item.ref?.id === fileId)?.previewFile
+    return local ?? api.fetchAttachment(id, fileId)
+  }, [api])
   /** 上传途中被移除的附件：上传完成后删掉服务端文件，不再放回输入框。 */
   const removedUploadsRef = useRef(new Set<string>())
   sessionsRef.current = sessions
@@ -202,6 +207,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
       for (const timer of streamRetryRef.current.values()) clearTimeout(timer)
       streamRetryRef.current.clear()
       requestsRef.current.clear()
+      sendingFilesRef.current.clear()
       cancelledRunsRef.current.clear()
       streamWantedRef.current.clear()
       eventCursorsRef.current.clear()
@@ -303,7 +309,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
       const problem = precheckFile(file, accepted)
       if (problem) { added.push({ ...base, status: 'error', error: problem }); continue }
       accepted++
-      added.push({ ...base, status: 'uploading', previewUrl: file.type.startsWith('image/') ? objectUrl(file) : undefined })
+      added.push({ ...base, status: 'uploading', previewFile: file.type.startsWith('image/') ? file : undefined })
       const update = (changes: Partial<DraftAttachment>) => setAttachmentDrafts(current => current[id]
         ? { ...current, [id]: current[id].map(item => item.localId === localId ? { ...item, ...changes } : item) } : current)
       void api.uploadAttachment(id, file).then(ref => {
@@ -314,7 +320,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
         update({ status: 'ready', ref, name: ref.name, mime: ref.mime, size: ref.size })
       }, error => {
         removedUploadsRef.current.delete(localId)
-        update({ status: 'error', error: `上传失败：${(error as { message?: string } | null)?.message || String(error)}` })
+        update({ status: 'error', previewFile: undefined, error: `上传失败：${(error as { message?: string } | null)?.message || String(error)}` })
       })
     }
     setAttachmentDrafts(current => ({ ...current, [id]: [...(current[id] ?? []), ...added] }))
@@ -327,7 +333,6 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
     if (!item) return
     if (item.status === 'uploading') removedUploadsRef.current.add(localId)
     if (item.status === 'ready' && item.ref) void api.deleteAttachment(id, item.ref.id).catch(() => { /* 删除会话时一并清理。 */ })
-    revokeObjectUrl(item.previewUrl)
     setAttachmentDrafts(current => ({ ...current, [id]: (current[id] ?? []).filter(entry => entry.localId !== localId) }))
   }
 
@@ -364,7 +369,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
     setErrors(current => ({ ...current, [id]: '' }))
     setDrafts(current => ({ ...current, [id]: '' }))
     if (pendingFiles.length) {
-      for (const item of pendingFiles) if (item.ref && item.previewUrl) rememberPreview(id, item.ref.id, item.previewUrl)
+      sendingFilesRef.current.set(id, pendingFiles)
       setAttachmentDrafts(current => ({ ...current, [id]: [] }))
     }
     setStreaming(current => ({ ...current, [id]: '' }))
@@ -410,7 +415,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
         setErrors(current => ({ ...current, [id]: completed ? `任务已完成，但读取结果失败：${detail}。请刷新会话。` : `请求失败：${detail}` }))
         if (!completed) {
           if (!accepted) setDrafts(current => ({ ...current, [id]: current[id] || content }))
-          if (!accepted && pendingFiles.length) {
+          if (!accepted && pendingFiles.length && prevWorkspaceRevisionRef.current === workspaceRevision) {
             setAttachmentDrafts(current => current[id]?.length ? current : { ...current, [id]: pendingFiles })
           }
           if (!accepted && editMessageId) {
@@ -442,6 +447,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
         }
       }
     } finally {
+      if (sendingFilesRef.current.get(id) === pendingFiles) sendingFilesRef.current.delete(id)
       requestsRef.current.delete(id)
       streamWantedRef.current.delete(id)
       try { await refreshConversations() } catch { setConnectionError('会话列表刷新失败，请稍后重试。') }
@@ -714,7 +720,7 @@ export function useChatWorkspace(api: ApiClient, workspaceRevision = 0) {
     draft: drafts[activeId] ?? '',
     setDraft: (value: string) => setDrafts(current => ({ ...current, [activeId]: value })),
     attachments: attachmentDrafts[activeId] ?? [],
-    addAttachments, removeAttachment,
+    addAttachments, removeAttachment, loadAttachment,
     loadConversation, newConversation, renameConversation, deleteConversation, deleteLatestMessage,
     stopConversation, stop: () => stopConversation(activeId),
     editLatestMessage: (messageId: string, content: string) => send(content, messageId), send,

@@ -5,6 +5,7 @@ import json
 import sys
 import threading
 import time
+from concurrent.futures import Future
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -295,6 +296,44 @@ def test_background_start_reports_connecting_and_chat_reuses_it(monkeypatch):
         assert mcp_runtime.get_mcp_status()['status'] != 'connecting'
     finally:
         release.set()
+        cleanup_mcp()
+
+
+def test_mcp_ready_just_after_poll_timeout(monkeypatch):
+    """轮询刚超时，连接在检查完成状态前成功，仍应复用这次连接。"""
+    class ReadyAfterTimeout(Future):
+        """模拟等待超时和检查状态之间，后台线程恰好完成注册。"""
+
+        def result(self, timeout=None):
+            """首次限时等待报超时，此时真正的结果已经就绪。"""
+            if timeout is not None:
+                super().result(timeout=5)
+                raise TimeoutError("本轮等待超时")
+            return super().result()
+
+    connect = AsyncMock()
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'test'}])
+    monkeypatch.setattr(MCPManager, 'connect_all', connect)
+    monkeypatch.setattr(mcp_runtime, 'Future', ReadyAfterTimeout)
+    try:
+        assert init_mcp()
+        assert not mcp_runtime._mcp_failed
+        assert init_mcp()
+        connect.assert_awaited_once()
+    finally:
+        cleanup_mcp()
+
+
+def test_mcp_connection_timeout_is_reported(monkeypatch):
+    """连接本身超时时保留真实错误，不把它当成可继续等待的轮询超时。"""
+    monkeypatch.setattr(config, 'MCP_ENABLED', True)
+    monkeypatch.setattr(config, 'MCP_SERVERS', [{'transport': 'stdio', 'command': 'test'}])
+    monkeypatch.setattr(MCPManager, 'connect_all', AsyncMock(side_effect=TimeoutError('连接服务超时')))
+    try:
+        assert not init_mcp()
+        assert mcp_runtime.get_mcp_status()['error'] == '连接服务超时'
+    finally:
         cleanup_mcp()
 
 

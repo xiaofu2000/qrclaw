@@ -17,8 +17,8 @@ export type DraftAttachment = {
   status: 'uploading' | 'ready' | 'error'
   error?: string
   ref?: Attachment
-  /** 图片的本地预览地址，由浏览器从所选文件生成。 */
-  previewUrl?: string
+  /** 保留原图供草稿和刚发送的消息预览，浏览器地址由各自的视图管理。 */
+  previewFile?: Blob
 }
 
 /** 1.2 MB、340 KB 这样的简短大小。 */

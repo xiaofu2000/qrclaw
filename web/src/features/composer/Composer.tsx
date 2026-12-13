@@ -1,7 +1,18 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent } from 'react'
 import { AlertCircle, ArrowUp, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react'
-import { attachmentBlocker, formatFileSize, type DraftAttachment } from './attachments'
+import { attachmentBlocker, formatFileSize, objectUrl, revokeObjectUrl, type DraftAttachment } from './attachments'
+
+/** 只在草稿缩略图可见期间持有地址，重新打开草稿时从原文件生成新地址。 */
+function DraftImage({ file }: { file: Blob }) {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    const preview = objectUrl(file)
+    setUrl(preview)
+    return () => revokeObjectUrl(preview)
+  }, [file])
+  return url ? <img src={url} alt="" /> : <span className="attachment-chip-icon"><FileText size={16} /></span>
+}
 
 type ComposerProps = {
   value: string
@@ -85,7 +96,7 @@ export function Composer({ value, onChange, onSend, onStop, stopping = false, di
       </div>}
       {attachments.length > 0 && <ul className="composer-attachments" aria-label="已选附件">
         {attachments.map(item => <li key={item.localId} className={`attachment-chip ${item.status}`} title={item.error ?? item.name}>
-          {item.previewUrl && item.status !== 'error' ? <img src={item.previewUrl} alt="" />
+          {item.previewFile && item.status !== 'error' ? <DraftImage file={item.previewFile} />
             : <span className="attachment-chip-icon" aria-hidden="true">{item.status === 'error' ? <AlertCircle size={16} /> : <FileText size={16} />}</span>}
           <span className="attachment-chip-text">
             <strong>{item.name}</strong>
