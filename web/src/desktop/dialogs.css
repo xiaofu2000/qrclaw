@@ -1,0 +1,37 @@
+/* 原生对话框进入浏览器顶层，同时继承桌面主题。 */
+#qrclaw-studio :is(.qr-projects, .qr-confirm) {
+  color: var(--ink); background: var(--float); border: 1px solid var(--stroke); padding: 0;
+  width: min(470px, calc(100% - 32px)); max-height: min(600px, 85vh); border-radius: 18px;
+  box-shadow: 0 18px 55px #241b1026; overflow: auto; margin: auto;
+}
+#qrclaw-studio :is(.qr-projects, .qr-confirm)::backdrop { background: #1e1b183b; backdrop-filter: blur(3px); }
+#qrclaw-studio .qr-projects section, #qrclaw-studio .qr-confirm { padding: 20px; }
+#qrclaw-studio .qr-projects :is(header, form, .project-search), #qrclaw-studio .qr-confirm div {
+  display: flex; align-items: center; gap: 8px;
+}
+#qrclaw-studio .qr-projects header { margin-bottom: 16px; }
+#qrclaw-studio .qr-projects h2 { flex: 1; font-size: 17px; font-weight: 560; margin: 0; overflow-wrap: anywhere; }
+#qrclaw-studio :is(.qr-projects,.qr-confirm) button {
+  border: 0; background: none; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 9px; color: var(--ink); gap: 9px; padding: 8px; white-space: nowrap;
+}
+#qrclaw-studio .qr-projects button svg { width: 16px; height: 16px; color: var(--low); flex-shrink: 0; }
+#qrclaw-studio .qr-projects button:hover, #qrclaw-studio .qr-confirm button:hover { background: var(--over); }
+#qrclaw-studio .qr-projects :is(.project-search, form) { margin-bottom: 8px; }
+#qrclaw-studio .qr-projects input {
+  flex: 1; min-width: 0; border: 1px solid var(--keyline); padding: 9px 12px;
+  background: var(--paper); border-radius: 10px; color: var(--ink);
+}
+#qrclaw-studio .qr-projects :is(form, .project-search) button, #qrclaw-studio .qr-confirm button:last-child {
+  background: var(--brand); color: white; padding: 8px 16px;
+}
+#qrclaw-studio .qr-projects .project-row { width: 100%; justify-content: flex-start; min-height: 40px; }
+#qrclaw-studio .qr-projects .project-row:is(.primary, [aria-pressed="true"]),
+#qrclaw-studio .qr-projects .project-row:is(.primary, [aria-pressed="true"]) svg { color: var(--brand); }
+#qrclaw-studio .qr-projects .project-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+#qrclaw-studio .qr-projects small, #qrclaw-studio .qr-projects p { font-size: 13px; color: var(--low); }
+#qrclaw-studio .qr-projects p { margin: 10px 8px; }
+#qrclaw-studio .qr-projects p[role="alert"] { color: var(--danger); }
+#qrclaw-studio .qr-confirm { width: min(400px, calc(100% - 32px)); }
+#qrclaw-studio .qr-confirm p { margin: 0 0 18px; overflow-wrap: anywhere; line-height: 1.75; }
+#qrclaw-studio .qr-confirm div { justify-content: flex-end; }

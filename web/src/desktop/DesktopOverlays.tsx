@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { InspectorPanel } from '../features/inspector/InspectorPanel'
 import { SessionSearch } from '../features/search/SessionSearch'
-import { ProjectPicker } from '../desktopExtras/ProjectPicker'
+import { ProjectPicker } from './ProjectPicker'
 import type { DesktopModel } from './useDesktop'
 
 type DialogProps = {

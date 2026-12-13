@@ -10,6 +10,7 @@ function desktopHarness(storage = new Map()) {
   const scopes = []
   const runtime = hookRuntime()
   let now = 0
+  let confirming = false
   const { useDesktop, useDesktopCommands } = loadModule('src/desktop/useDesktop.ts', {
     mocks: {
       react: { ...runtime.react, useEffectEvent: fn => fn },
@@ -21,7 +22,7 @@ function desktopHarness(storage = new Map()) {
       }) },
     },
     globals: {
-      window, document: { documentElement: { dataset: {} } }, performance: { now: () => now },
+      window, document: { documentElement: { dataset: {} }, querySelector: () => confirming ? {} : null }, performance: { now: () => now },
       localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     },
   })
@@ -30,6 +31,7 @@ function desktopHarness(storage = new Map()) {
     render: workspace => runtime.render(() => useDesktop({ activeWorkspace: workspace })),
     commands: handlers => runtime.render(() => useDesktopCommands(handlers)),
     advance: ms => { now += ms },
+    setConfirming: value => { confirming = value },
     close: runtime.close,
   }
 }
@@ -70,6 +72,9 @@ test('键盘和原生菜单同时触发时只新建一次，保留输入法和�
   view.window.dispatchEvent(new Event('qrclaw:new-chat'))
   assert.equal(press('k', { isComposing: true }), true)
   assert.equal(press(',', { altKey: true }), true)
+  view.setConfirming(true)
+  view.window.dispatchEvent(new Event('qrclaw:settings'))
+  view.setConfirming(false)
   view.window.dispatchEvent(new Event('qrclaw:search'))
   assert.equal(press(','), false)
   view.close()

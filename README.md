@@ -2,6 +2,10 @@
 
 QRClaw 是一个本地 AI Agent。它提供交互式 CLI、Web UI、OpenAI 兼容 API、工具调用和跨会话 Wiki 记忆。默认直接执行任务，启用 Plan 后由路由器选择直接执行或分步执行。
 
+## 桌面客户端
+
+macOS 版提供独立聊天窗口、菜单栏入口和随应用启动的本地引擎，沿用现有配置与会话。安装及本地打包步骤见[桌面客户端说明](desktop/README.md)。命令行和 Web UI 入口保持不变。
+
 ## 从源码运行
 
 需要 Python 3.11+、[uv](https://docs.astral.sh/uv/)；修改 Web UI 源码还需要 Node.js 和 npm。

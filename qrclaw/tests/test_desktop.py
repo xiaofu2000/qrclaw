@@ -92,6 +92,12 @@ def test_desktop_webui_and_chat(tmp_path):
                 html = client.get("/").raise_for_status().text
                 assets = re.findall(r'(?:href|src)="(/static/[^"]+)"', html)
                 assert assets and all(client.get(asset).is_success for asset in assets)
+                # 桌面分包由浏览器按需加载，只验首页不足以发现安装包缺少 JS 或 CSS。
+                entry = next(asset for asset in assets if asset.endswith(".js"))
+                script = client.get(entry).raise_for_status().text
+                chunks = set(re.findall(r"assets/DesktopApp-[\w-]+\.(?:js|css)", script))
+                assert {Path(chunk).suffix for chunk in chunks} == {".js", ".css"}
+                assert all(client.get("/static/" + chunk).is_success for chunk in chunks)
                 assert client.get("/v1/system/config").json()["llm"]["model"] == "openai/gpt-4o"
                 response = client.post("/v1/chat/completions", json={
                     "messages": [{"role": "user", "content": "你好"}],

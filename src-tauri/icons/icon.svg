@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fffef9"/><stop offset="1" stop-color="#f4eade"/>
+    </linearGradient>
+    <linearGradient id="ginger" x2="0.35" y2="1">
+      <stop stop-color="#fc9464"/><stop offset="1" stop-color="#df6440"/>
+    </linearGradient>
+    <filter id="drop" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#3f2d1c" flood-opacity=".22"/>
+    </filter>
+  </defs>
+  <path filter="url(#drop)" fill="url(#paper)" stroke="#bfae981f" stroke-width="4"
+    d="M512 94H375C266 94 211 105 159 157C105 210 94 267 94 376V648C94 757 105 814 159 867C211 919 266 930 375 930H649C758 930 813 919 865 867C919 814 930 757 930 648V376C930 267 919 210 865 157C813 105 758 94 649 94Z"/>
+  <g transform="rotate(-7 512 512)">
+    <path fill="url(#ginger)" d="M249 458L241 301Q241 257 281 273L411 347Q512 319 613 347L743 273Q783 257 783 301L775 458Q815 527 815 594C815 717 679 762 512 762S209 717 209 594Q209 527 249 458Z"/>
+    <g fill="#3d291f">
+      <ellipse cx="403" cy="552" rx="26" ry="53"/><ellipse cx="621" cy="552" rx="26" ry="53"/>
+      <path d="M492 602Q479 589 497 589H527Q545 589 532 602L521 616Q512 628 503 616Z"/>
+    </g>
+    <path d="M176 567L291 589M171 633L287 623M848 567L733 589M853 633L737 623" fill="none" stroke="#523729" stroke-width="19" stroke-linecap="round"/>
+  </g>
+</svg>

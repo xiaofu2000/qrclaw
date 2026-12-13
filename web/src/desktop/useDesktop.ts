@@ -48,6 +48,8 @@ export function useDesktopCommands(actions: Record<'new-chat' | 'search' | 'sett
   type Command = keyof typeof actions
   const last = useRef<{ command: Command; time: number } | null>(null)
   const dispatch = useEffectEvent((command: Command) => {
+    // 删除操作等待用户决定时不能切换目标会话。
+    if (document.querySelector('dialog.qr-confirm[open]')) return
     const time = performance.now()
     if (last.current?.command === command && time - last.current.time < 180) return
     last.current = { command, time }

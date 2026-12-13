@@ -13,6 +13,7 @@ import './desktop.css'
 /** 显示置顶、最近会话和工作空间入口，运行中的会话可在后台继续执行。 */
 function Navigation({ model }: { model: DesktopModel }) {
   const { chat, sidebar, setSidebar, page, setOverlay, groups, openChat, openSettings } = model
+  const modifier = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'
   const count = new Set([...chat.unreadIds, ...chat.runningIds]).size
   return <aside className="rail desktop-ui" aria-label="侧边栏" hidden={!sidebar}>
     <div className="railhead line">
@@ -20,9 +21,9 @@ function Navigation({ model }: { model: DesktopModel }) {
     </div>
     <nav className="topnav" aria-label="工作空间">
       <button className="navrow" disabled={chat.creating} onClick={model.newChat}>
-        <span className="plusdot"><Plus /></span><span className="newlabel">新建对话</span><span className="hotkey">⌘ N</span>
+        <span className="plusdot"><Plus /></span><span className="newlabel">新建对话</span><span className="hotkey">{modifier} N</span>
       </button>
-      <button className="navrow" onClick={() => setOverlay({ kind: 'search' })}><Search />搜索对话<span className="hotkey">⌘ K</span></button>
+      <button className="navrow" onClick={() => setOverlay({ kind: 'search' })}><Search />搜索对话<span className="hotkey">{modifier} K</span></button>
       <button className="navrow" onClick={() => setOverlay({ kind: 'projects' })}><FolderClosed />项目</button>
       <button className="navrow" onClick={() => model.openMemory()}><Brain />记忆</button>
       <button className="navrow" onClick={() => openSettings('skills')}><Blocks />技能</button>
@@ -51,7 +52,7 @@ function Navigation({ model }: { model: DesktopModel }) {
       <button className="profile" title="管理工作空间" onClick={() => openSettings('workspaces')}>
         <span className="portrait" aria-hidden="true" /><span className="identity"><b className="cut">{model.workspaceId}</b><small>当前工作空间</small></span>
       </button>
-      <button className="icon" aria-label="设置" title="设置 ⌘ ," onClick={() => openSettings()}><Settings /></button>
+      <button className="icon" aria-label="设置" title={'设置 ' + modifier + ' ,'} onClick={() => openSettings()}><Settings /></button>
     </div>
   </aside>
 }

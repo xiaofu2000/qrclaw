@@ -1,7 +1,7 @@
 import { ChartNoAxesColumn, ChevronDown, CodeXml, Lightbulb, PenLine, Plus, SlidersHorizontal } from 'lucide-react'
 import { ChatPanel } from '../features/chat/ChatPanel'
 import { Composer } from '../features/composer/Composer'
-import { confirmAction } from '../desktopExtras/confirmAction'
+import { confirmAction } from './confirmAction'
 import type { DesktopModel } from './useDesktop'
 
 const prompts = [
@@ -53,7 +53,7 @@ export function DesktopChat({ model }: { model: DesktopModel }) {
         disabled={disabled || chat.running || chat.mutating} loading={disabled} running={chat.running}
         contextUsage={chat.contextUsage} compressionNotice={chat.compressionNotice} planEnabled={chat.planEnabled}
         onTogglePlan={chat.togglePlan} attachments={chat.attachments} onAddFiles={chat.addAttachments} onRemoveAttachment={chat.removeAttachment}
-        attachmentIcon={<Plus />} inlineTools={<ComposerTools model={model} />} placeholder="给 QRClaw 发消息…" />
+        attachmentIcon={<Plus />} inlineTools={<ComposerTools model={model} />} placeholder={home ? '给 QRClaw 发消息…' : '继续对话…'} />
       {home ? <div className="suggestions desktop-ui" aria-label="快捷问题">
         {prompts.map(({ label, icon: Icon, text }) => <button className="suggestion" key={label}
           disabled={disabled} onClick={() => model.choosePrompt(text)}><Icon />{label}</button>)}
